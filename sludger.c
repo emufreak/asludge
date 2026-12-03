@@ -1073,6 +1073,7 @@ void saveHandlers (BPTR fp) {
 void sludgeDisplay () {
   	volatile struct Custom *custom = (struct Custom*)0xdff000;
 	CstSwapBuffer();
+	CstParticlesPass();	// (A11) the buffer to draw loses last time's particles, before anything is put back into it
 	CstBuildScaledSprites();
     if( varfadeOut) CstFadeOut();
     if( varfadeIn) CstFadeIn();
@@ -1080,6 +1081,7 @@ void sludgeDisplay () {
 	drawPeople();		// works out the persons' pictures and places, and records the ones the blitter draws (A7.1)
 	CstRestoreScreen();	// puts the backdrop back under last time's persons, unless nothing changed
 	CstDrawPeople();	// blits the recorded persons
+	CstParticlesDraw();	// (A11) a particle effect's squares, in front of everything
 }
 
 BOOL stackSetByIndex (struct variableStack * vS, unsigned int theIndex, const struct variable * va) {

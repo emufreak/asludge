@@ -92,7 +92,8 @@ int paramNum[] = {-1, 0, 1, 1, -1, -1, 1, 4, 4, 1, 0, 0, 8, -1,		// SAY -> MOVEM
 	1, 0, 0,									// playMovie, stopMovie, pauseMovie,
 	5, 1, 4, 1,									// addZBufferLayer, printConsole, fadeOut, fadeIn
 	6, 0, 5, 4, 1, -1, 1, 1,					// setCopperSplit, clearCopperSplits, fillArea, saveArea, restoreArea, removeZBufferLayer, freeCostume, setFadeMask
-	3, 1										// setHitMargin, setFadeSpeed
+	3, 1,										// setHitMargin, setFadeSpeed
+	1, 0, 0, 0									// particlesLoad, particlesStart, particlesStop, particlesFree
 };
 
 #pragma mark -
@@ -447,6 +448,11 @@ builtIn(printConsole)
         return BR_CONTINUE;
     }
 #endif
+    if (newText[0] == 'P' && newText[1] == 'L' && newText[2] == 'A' && newText[3] == 'N' && newText[4] == 'E' && newText[5] == '5' && !newText[6]) {
+        CstParticlesCount();      /* (A11) the set bits of plane 5 in the hole, both buffers: a particle effect leaves none */
+        CstFreeVec(newText);
+        return BR_CONTINUE;
+    }
     if (newText[0] == 'B' && newText[1] == 'A' && newText[2] == 'N' && newText[3] == 'K' && newText[4] == 'S' && !newText[5]) {
         CstLogBanks();
         CstFreeVec(newText);
@@ -2988,6 +2994,42 @@ builtIn(setFadeSpeed)
 	return BR_CONTINUE;
 }
 
+//particlesLoad( file ): reads a baked particle effect (tools/amiga/explode.py: the Graves' explosion); TRUE if it was read. One effect
+//at a time: a new load frees the old one. The file names its window of lines, the Copper's registers there and its sprites (A11).
+builtIn(particlesLoad)
+{
+	UNUSEDALL
+	int fileNumber;
+	if (! getValueType(&fileNumber, SVT_FILE, &fun -> stack -> thisVar)) return BR_ERROR;
+	trimStack (&fun -> stack);
+	setVariable (&fun -> reg, SVT_INT, CstParticlesLoad (fileNumber));
+	return BR_CONTINUE;
+}
+
+//particlesStart(): plays the loaded effect from its first frame, tied to time; FALSE if none is loaded or a person has one of its sprites
+builtIn(particlesStart)
+{
+	UNUSEDALL
+	setVariable (&fun -> reg, SVT_INT, CstParticlesStart ());
+	return BR_CONTINUE;
+}
+
+//particlesStop(): ends a running effect at once: its pixels, sprites and Copper block are gone from the next frame on
+builtIn(particlesStop)
+{
+	UNUSEDALL
+	CstParticlesStop ();
+	return BR_CONTINUE;
+}
+
+//particlesFree(): stops the effect and gives its memory back (the chip RAM at the end of the frame)
+builtIn(particlesFree)
+{
+	UNUSEDALL
+	CstParticlesFree ();
+	return BR_CONTINUE;
+}
+
 #define FUNC(special,name)		{builtIn_ ## name},
 static struct builtInFunctionData builtInFunctionArray[] =
 {
@@ -3172,6 +3214,10 @@ FUNC (TRUE, freeCostume)
 FUNC (TRUE, setFadeMask)
 FUNC (TRUE, setHitMargin)
 FUNC (TRUE, setFadeSpeed)
+FUNC (TRUE, particlesLoad)
+FUNC (TRUE, particlesStart)
+FUNC (TRUE, particlesStop)
+FUNC (TRUE, particlesFree)
 };
 #undef FUNC
 

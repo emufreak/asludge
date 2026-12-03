@@ -1,4 +1,4 @@
-#define CSTCOPSIZE 512
+#define CSTCOPSIZE 640       /* (A11: a running particle effect adds a jump and the restore of up to 32 registers) */
 #define CSTBPL1HIGH 28*2+1
 #define CSTBPL1LOW 29*2+1
 #define CSTBPL2HIGH 30*2+1
@@ -28,6 +28,7 @@
 #include "zbuffer.h"
 #include "profile.h"
 #include "sludger.h"
+#include "fileset.h"          /* (A11) openFileFromNum, finishAccess: the particle file */
 
 extern struct loadedFunction *allRunningFunctions;   /* sludger.c: the script threads */
 extern char **allUserFunc;
@@ -836,6 +837,9 @@ static ULONG *CstSetModulo( ULONG *cl, int width);
 static ULONG *CstCopperSplits( ULONG *cl);
 static ULONG *CstEndFrame( ULONG *cl);
 static void CstBuildCopperTail( ULONG *cl, int width);
+static BOOL CstPartRunning();                                   /* the particle effect (A11), below the splits */
+static ULONG *CstPartTail( ULONG *cl, struct CstSplitEvent *events, int count);
+static void CstPartFreeLater();
 
 /* To make the Copper list: set the sprite pointers, the screen and the bitplane pointers, load the 32 colours, and end it with the
    part that can change while the game runs (the splits), the switch-off of the bitplanes below the picture and the interrupt that
@@ -938,7 +942,7 @@ void CstClearCopperSplits() {
    register white for the rest of the frame (the options below the one the mouse is over, in the dialog panel), or set it at the
    old split's line. Found 2026-11-16. */
 void CstRefreshSplits() {
-  if( CstCopperTail && (CstSplitCount > 0 || CstSplitsInList > 0)) {
+  if( CstCopperTail && (CstSplitCount > 0 || CstSplitsInList > 0 || CstPartRunning())) {   /* (the effect puts registers back below its window) */
     CstSplitsDirty = TRUE;
   }
 }
@@ -948,13 +952,15 @@ void CstRefreshSplits() {
    starts, so from line 302 on nothing reads the tail and it can be written as a whole: 20 or 30 longs, a few microseconds, with
    the next frame's first instructions (the sprites, the colours) a good ten lines away. */
 void CstApplySplits() {
-  if( !CstSplitsDirty) return;
-  CstSplitsDirty = FALSE;
-  ULONG line;
-  do {
-    line = (*(volatile ULONG *) 0xdff004) & 0x1ff00;
-  } while( line >= (300 << 8) && line <= (301 << 8));
-  CstBuildCopperTail( CstCopperTail, CstCopperWidth);
+  if( CstSplitsDirty) {
+    CstSplitsDirty = FALSE;
+    ULONG line;
+    do {
+      line = (*(volatile ULONG *) 0xdff004) & 0x1ff00;
+    } while( line >= (300 << 8) && line <= (301 << 8));
+    CstBuildCopperTail( CstCopperTail, CstCopperWidth);
+  }
+  CstPartFreeLater();     /* (A11) a particle effect's Copper block and sprite lists, once nothing reads them */
 }
 
 static int CstEventsOf( struct CstSplitEvent *events) {
@@ -990,12 +996,476 @@ static ULONG *CstCopperSplits( ULONG *cl) {
   struct CstSplitEvent events[2 * CSTMAXSPLITS];
   int count = CstEventsOf( events);
   CstSortEvents( events, count);
-  for(int i=0; i<count; i++) {
-    *cl++ = CSTWAIT( events[i].line);
-    *cl++ = CSTMOVE( events[i].reg, events[i].colour);
+  if( CstPartRunning()) {
+    cl = CstPartTail( cl, events, count);      /* (A11) the jump into the effect's block, the events inside its window in the block */
+  } else {
+    for(int i=0; i<count; i++) {
+      *cl++ = CSTWAIT( events[i].line);
+      *cl++ = CSTMOVE( events[i].reg, events[i].colour);
+    }
   }
   CstSplitsInList = count / 2;
   return cl;
+}
+
+/* ---- The particle effect (A11: particlesLoad, particlesStart, particlesStop, particlesFree) ---------------------------------- */
+
+/* A baked effect: tools/amiga/explode.py simulates it and writes the file (its format is in that script's docstring; the Graves'
+   explosion is graves/explode.par). The engine only adds steps and plots: no physics here, and nothing about the Graves.
+     - White particles are bits in one plane (plane 5). On the file's window of lines a Copper block turns white every register that
+       the picture selects with that plane set; the registers that the frame's side borders need are switched in the middle of each
+       line (on at x_on, back at x_off). The block is a list of its own (about 5 KB of chip RAM): the main list's tail jumps to it
+       (COP2LC, COPJMP2) and it jumps back, where the tail puts those registers back for the lines below the window.
+     - Each white particle is a start corner and one word a frame: its move since the frame before (dx, dy, -8 to 7) and the side of
+       its square (0: not drawn). A pass adds the words of every frame that has passed and ORs the squares into the plane of the
+       buffer it draws; it first clears the rectangle that buffer had (the blitter), before the backdrop is put back under the persons,
+       so that what a script pastes in the same pass is kept.
+     - Light cyan particles are ready sprite lists: at the swap the effect's sprites point at the lists of the frame that the buffer
+       now shown was drawn with (persons get no sprite of the effect while it runs: custom_hwsprite.c CstHwSpriteBlocked).
+   The effect is tied to time, not to passes: frame = ticks since frame 0 * rate / 50. At the last frame, or at particlesStop, both
+   buffers' rectangles are cleared, the sprites are switched off and the tail loses its jump at the end of the frame (CstApplySplits);
+   the block and the sprite lists are given back only after that, because the Copper and the sprite DMA read them during the frame. */
+
+#define CSTPART_HEADER 44
+#define CSTPART_MAXREGS 32
+#define CSTMOVER(reg, value) ((((ULONG) (reg)) << 16) | (UWORD) (value))     /* a MOVE to any custom register (COP2LC, COPJMP2) */
+#define CSTWAITH(line, hp) (((((ULONG) (line)) & 0xff) << 24) | ((((ULONG) (hp)) & 0xfe) << 16) | 0x00010000 | 0xFFFE)
+
+struct CstPartHead { UWORD birth, count; WORD x, y; ULONG first; };     /* as in the file: 12 bytes */
+struct CstPartState { WORD x, y; UWORD next; UWORD pad; };               /* the corner after `next` words */
+struct CstPartRect { ULONG *buffer; WORD x0, x1, y0, y1; WORD frame; };  /* words x0..x1, rows y0..y1 (y1 < y0: none) */
+
+extern volatile ULONG VblankTicks;      /* main.c */
+extern UWORD CstHwSpriteBlocked;        /* custom_hwsprite.c */
+BOOL CstHwSpriteInUse( int sprite);
+
+static int CstPartStatus = 0;           /* 0 nothing loaded, 1 loaded, 2 running */
+static UBYTE *CstPartFile = NULL;       /* the file up to the sprite lists (any memory) */
+static UWORD *CstPartLists = NULL;      /* the sprite lists (chip RAM) */
+static ULONG *CstPartBlock = NULL;      /* the Copper block (chip RAM) */
+static UWORD *CstPartNull = NULL;       /* an empty sprite (chip RAM) */
+static struct CstPartState *CstPartState = NULL;
+#define CSTPART_LATER 6
+static APTR CstPartLater[CSTPART_LATER];     /* chip RAM to give back once the frame is over (CstApplySplits) */
+static UWORD CstPartFrames, CstPartRate, CstPartPlane, CstPartY0, CstPartY1, CstPartSets, CstPartMids, CstPartChans, CstPartCount;
+static UWORD CstPartX0, CstPartX1;     /* the hole's columns: the clear keeps the bits of the plane left and right of them (the frame's) */
+static UWORD CstPartWaitL, CstPartWaitR;   /* the WAIT positions of the two edges, from the file (calibrated by the bake) */
+static ULONG CstPartWordCount, CstPartListBytes, CstPartBlockLongs;
+static UWORD *CstPartSet, *CstPartMid, *CstPartChan, *CstPartWords;
+static struct CstPartHead *CstPartHeads;
+static ULONG *CstPartOffsets;
+static ULONG CstPartStart;              /* VblankTicks of frame 0 */
+static BOOL CstPartStarted;             /* frame 0 has been drawn */
+static int CstPartFrame, CstPartLastFrame;
+static ULONG CstPartPasses, CstPartLate, CstPartWorstGap;
+static struct CstPartRect CstPartRects[2];
+static ULONG CstPartMask[8][16];        /* n pixels from column s of a longword */
+static ULONG CstPartBlockReturn = 0;    /* the address the block jumps back to, as written into it */
+static int CstPartBlockReturnAt = 0;    /* the index of its COP2LCH MOVE */
+static struct CstSplitEvent CstPartInside[2 * CSTMAXSPLITS];     /* the split events the block holds (lines inside the window) */
+static int CstPartInsideCount = -1;
+
+static BOOL CstPartIsEffectRegister( UWORD reg) {
+  for(int i=0; i<CstPartSets; i++) if( CstPartSet[2 * i] == reg) return TRUE;
+  for(int i=0; i<CstPartMids; i++) if( CstPartMid[5 * i] == reg) return TRUE;
+  return FALSE;
+}
+
+static int CstPartFirstLine() { return CSTPICTURETOP + CstPartY0; }
+static int CstPartLastLine() { return CSTPICTURETOP + CstPartY1; }
+
+/* The WAIT positions of the two edges of a line, in colour clocks: the file's. Where a MOVE then shows depends on the bitplane fetch
+   (with five lowres planes the fifth takes one of the Copper's slots in eight colour clocks: the MOVEs land 8 or 12 pixels apart), so
+   the bake was calibrated on the emulator (A11.1: tools/amiga/explode.py WAIT_LEFT, LEFT_LANDS) and names the positions. */
+static void CstPartWaits( int line, UWORD *left, UWORD *right) {
+  *left = CstPartWaitL;
+  *right = CstPartWaitR;
+#ifdef PARTCAL
+  /* the calibration build (A11.1): every 18 lines the WAITs move by 2 colour clocks, in four steps (left: the file's less 6 to the
+     file's, right: less 2 to plus 4), so that one picture shows where the MOVEs land for each phase of the bitplane fetch */
+  int phase = ((line - CstPartFirstLine()) / 18) % 4;
+  *left += 2 * phase - 6;
+  *right += 2 * phase - 2;
+#else
+  (void) line;
+#endif
+}
+
+/* The mid-line registers in the order of their x (on: by x_on, off: by x_off) */
+static void CstPartSortedMids( int *order, int field) {
+  for(int i=0; i<CstPartMids; i++) order[i] = i;
+  for(int i=1; i<CstPartMids; i++) {
+    int m = order[i], j = i;
+    while( j > 0 && (WORD) CstPartMid[5 * order[j - 1] + field] > (WORD) CstPartMid[5 * m + field]) { order[j] = order[j - 1]; j--; }
+    order[j] = m;
+  }
+}
+
+/* To write the block: the window's registers set at the end of the line before it, then on every line the split events of that line
+   (registers the effect does not set) and the two edges, then the jump back (its address is patched in by the tail). */
+static void CstPartBuildBlock( struct CstSplitEvent *inside, int count) {
+  ULONG *cl = CstPartBlock;
+  int on[CSTPART_MAXREGS], off[CSTPART_MAXREGS];
+  CstPartSortedMids( on, 3);
+  CstPartSortedMids( off, 4);
+  *cl++ = CSTWAITH( CstPartFirstLine() - 1, 0xe2);
+  for(int i=0; i<CstPartSets; i++) *cl++ = CSTMOVE( CstPartSet[2 * i], CstPartSet[2 * i + 1]);
+  int e = 0;
+  for(int line = CstPartFirstLine(); line <= CstPartLastLine(); line++) {
+    for( ; e < count && inside[e].line <= line; e++) {
+      if( inside[e].line < line || CstPartIsEffectRegister( inside[e].reg)) continue;
+      *cl++ = CSTWAITH( line, 0);
+      *cl++ = CSTMOVE( inside[e].reg, inside[e].colour);
+    }
+    UWORD left, right;
+    CstPartWaits( line, &left, &right);
+    *cl++ = CSTWAITH( line, left);
+    for(int i=0; i<CstPartMids; i++) *cl++ = CSTMOVE( CstPartMid[5 * on[i]], CstPartMid[5 * on[i] + 1]);
+    *cl++ = CSTWAITH( line, right);
+    for(int i=0; i<CstPartMids; i++) *cl++ = CSTMOVE( CstPartMid[5 * off[i]], CstPartMid[5 * off[i] + 2]);
+  }
+  CstPartBlockReturnAt = cl - CstPartBlock;
+  *cl++ = CSTMOVER( 0x084, CstPartBlockReturn >> 16);      /* COP2LCH */
+  *cl++ = CSTMOVER( 0x086, CstPartBlockReturn & 0xffff);   /* COP2LCL */
+  *cl++ = CSTMOVER( 0x08a, 0);                             /* COPJMP2 */
+  for(int i=0; i<count; i++) CstPartInside[i] = inside[i];
+  CstPartInsideCount = count;
+}
+
+/* The tail while the effect runs (called by CstCopperSplits with the sorted split events): the events above the window, the jump into
+   the block, the effect's registers put back as they are below the window, the events below it. The block is written again if the
+   events inside the window are not the ones it holds; the tail is written at line 302, when the Copper reads neither. */
+static ULONG *CstPartTail( ULONG *cl, struct CstSplitEvent *events, int count) {
+  int first = CstPartFirstLine(), last = CstPartLastLine();
+  UWORD value[CSTPART_MAXREGS];
+  for(int r=0; r<CSTPART_MAXREGS; r++) value[r] = CstClColor[2 * r + 1];
+  struct CstSplitEvent inside[2 * CSTMAXSPLITS];
+  int n = 0, i = 0;
+  for( ; i < count && events[i].line < first; i++) {
+    *cl++ = CSTWAIT( events[i].line);
+    *cl++ = CSTMOVE( events[i].reg, events[i].colour);
+    value[events[i].reg] = events[i].colour;
+  }
+  for( ; i < count && events[i].line <= last; i++) {
+    inside[n++] = events[i];
+    value[events[i].reg] = events[i].colour;
+  }
+  BOOL same = n == CstPartInsideCount;
+  for(int k=0; same && k<n; k++)
+    same = inside[k].line == CstPartInside[k].line && inside[k].reg == CstPartInside[k].reg && inside[k].colour == CstPartInside[k].colour;
+  if( !same) CstPartBuildBlock( inside, n);
+  *cl++ = CSTMOVER( 0x084, ((ULONG) CstPartBlock) >> 16);
+  *cl++ = CSTMOVER( 0x086, ((ULONG) CstPartBlock) & 0xffff);
+  *cl++ = CSTMOVER( 0x08a, 0);
+  CstPartBlockReturn = (ULONG) cl;
+  CstPartBlock[CstPartBlockReturnAt] = CSTMOVER( 0x084, CstPartBlockReturn >> 16);
+  CstPartBlock[CstPartBlockReturnAt + 1] = CSTMOVER( 0x086, CstPartBlockReturn & 0xffff);
+  *cl++ = CSTWAITH( last, 0xe2);
+  for(int k=0; k<CstPartSets; k++) *cl++ = CSTMOVE( CstPartSet[2 * k], value[CstPartSet[2 * k]]);
+  for(int k=0; k<CstPartMids; k++) *cl++ = CSTMOVE( CstPartMid[5 * k], value[CstPartMid[5 * k]]);
+  for( ; i < count; i++) {
+    *cl++ = CSTWAIT( events[i].line);
+    *cl++ = CSTMOVE( events[i].reg, events[i].colour);
+  }
+  return cl;
+}
+
+static void CstPartSetSprite( int sprite, APTR list) {
+  ULONG ptr = (ULONG) list;
+  CstClCursor[4 * sprite + 1] = (UWORD) (ptr >> 16);
+  CstClCursor[4 * sprite + 3] = (UWORD) (ptr & 0xffff);
+}
+
+static struct CstPartRect *CstPartRectOf( ULONG *buffer) {
+  for(int i=0; i<2; i++) if( CstPartRects[i].buffer == buffer) return &CstPartRects[i];
+  for(int i=0; i<2; i++) if( !CstPartRects[i].buffer) { CstPartRects[i].buffer = buffer; return &CstPartRects[i]; }
+  return &CstPartRects[0];
+}
+
+/* The blitter clears the rectangle of the effect's plane in a buffer. Only the hole's columns are cleared: the frame beside them has
+   its pixels in the same words, with the plane set (registers 16 to 31); there the blitter keeps C where the masks of A are 0. */
+static void CstPartClear( struct CstPartRect *r) {
+  if( r->y1 >= r->y0 && r->buffer) {
+    volatile struct Custom *custom = (struct Custom*)0xdff000;
+    int words = r->x1 - r->x0 + 1;
+    UBYTE *at = (UBYTE *) r->buffer + CstPartPlane * 40 * 256 + r->y0 * 40 + r->x0 * 2;
+    UWORD first = 0xffff, last = 0xffff;
+    if( r->x0 * 16 < CstPartX0) first = 0xffff >> (CstPartX0 - r->x0 * 16);
+    if( r->x1 * 16 + 16 > CstPartX1) last = 0xffff << (r->x1 * 16 + 16 - CstPartX1);
+    WaitBlit();
+    custom->bltcon1 = 0;
+    custom->bltdmod = 40 - 2 * words;
+    if( first == 0xffff && last == 0xffff) {
+      custom->bltcon0 = 0x0100;                   /* D = 0 */
+    } else {
+      custom->bltcon0 = 0x0300 | 0x0a;            /* D = C and not A, A a word of ones through the masks */
+      custom->bltafwm = first;
+      custom->bltalwm = last;
+      custom->bltadat = 0xffff;
+      custom->bltcmod = 40 - 2 * words;
+      custom->bltcpt = (APTR) at;
+    }
+    custom->bltdpt = (APTR) at;
+    custom->bltsize = ((r->y1 - r->y0 + 1) << 6) | words;
+  }
+  r->y0 = 32767;
+  r->y1 = -1;
+  r->x0 = 32767;
+  r->x1 = -1;
+  r->frame = -1;
+}
+
+static void CstPartEnd( const char *why) {
+  for(int i=0; i<2; i++) CstPartClear( &CstPartRects[i]);
+  WaitBlit();
+  for(int c=0; c<CstPartChans; c++) CstPartSetSprite( CstPartChan[c], CstPartNull);
+  CstHwSpriteBlocked = 0;
+  CstPartStatus = 1;
+  CstSplitsDirty = TRUE;          /* the jump goes out of the tail at the end of this frame */
+  KPrintF("PART: end (%s) at frame %ld; %ld passes drew, %ld late, worst gap %ld frames", why, (long) CstPartLastFrame,
+          (long) CstPartPasses, (long) CstPartLate, (long) CstPartWorstGap);
+}
+
+/* What was given up while the Copper or the sprite DMA might still read it goes back now (CstApplySplits, at line 302). */
+static void CstPartFreeLater() {
+  for(int i=0; i<CSTPART_LATER; i++) {
+    if( CstPartLater[i]) {
+      CstFreeVec( CstPartLater[i]);
+      CstPartLater[i] = NULL;
+    }
+  }
+}
+
+static void CstPartGiveBackLater( APTR memory) {
+  if( !memory) return;
+  for(int i=0; i<CSTPART_LATER; i++) {
+    if( !CstPartLater[i]) {
+      CstPartLater[i] = memory;
+      return;
+    }
+  }
+  KPrintF("PART: no slot to give memory back after the frame: given back now");
+  CstFreeVec( memory);
+}
+
+static BOOL CstPartRunning() { return CstPartStatus == 2; }
+
+void CstParticlesFree() {
+  if( CstPartStatus == 2) CstPartEnd( "free");
+  if( CstPartFile) CstFreeVec( CstPartFile);
+  if( CstPartState) CstFreeVec( CstPartState);
+  CstPartGiveBackLater( CstPartBlock);       /* the tail may still jump into it in this frame */
+  CstPartGiveBackLater( CstPartLists);       /* the sprite DMA may still read this frame's lists */
+  CstPartFile = NULL;
+  CstPartState = NULL;
+  CstPartBlock = NULL;
+  CstPartLists = NULL;
+  CstPartStatus = 0;
+}
+
+/* particlesLoad (file): reads the effect; FALSE (and a log line) if the file is not one or memory is short. */
+BOOL CstParticlesLoad( int fileNumber) {
+  CstParticlesFree();
+  if( !CstPartNull) CstPartNull = CstAllocVec( 8, MEMF_CHIP | MEMF_CLEAR);
+  for(int n=0; n<8; n++)
+    for(int s=0; s<16; s++) CstPartMask[n][s] = n ? (0xffffffffUL << (32 - n)) >> s : 0;
+  ULONG length = openFileFromNum( fileNumber);
+  UBYTE head[CSTPART_HEADER];
+  if( length < CSTPART_HEADER || GfRead( head, CSTPART_HEADER) != CSTPART_HEADER) {
+    finishAccess();
+    KPrintF("PART: the file can't be read");
+    return FALSE;
+  }
+  UWORD *h = (UWORD *) head;
+  if( head[0] != 'A' || head[1] != 'P' || head[2] != 'A' || head[3] != 'R' || h[2] != 1) {
+    finishAccess();
+    KPrintF("PART: not a particle file of version 1");
+    return FALSE;
+  }
+  CstPartFrames = h[3]; CstPartRate = h[4]; CstPartPlane = h[5]; CstPartY0 = h[6]; CstPartY1 = h[7]; CstPartX0 = h[8]; CstPartX1 = h[9];
+  CstPartWaitL = h[12]; CstPartWaitR = h[13];
+  CstPartSets = h[14]; CstPartMids = h[15]; CstPartChans = h[16]; CstPartCount = h[17];
+  CstPartWordCount = *(ULONG *) (head + 36);
+  CstPartListBytes = *(ULONG *) (head + 40);
+  ULONG at = CSTPART_HEADER + 4 * CstPartSets + 10 * CstPartMids + 2 * CstPartChans;
+  at = (at + 3) & ~3UL;
+  ULONG headsAt = at;
+  at += 12 * CstPartCount;
+  ULONG wordsAt = at;
+  at += 2 * CstPartWordCount;
+  at = (at + 3) & ~3UL;
+  ULONG offsetsAt = at;
+  at += 4UL * CstPartFrames * CstPartChans;
+  if( at + CstPartListBytes != length || !CstPartFrames || !CstPartRate || CstPartRate > 50 || CstPartPlane > 4 || CstPartY1 < CstPartY0
+      || CSTPICTURETOP + CstPartY1 > 255 || CstPartY0 == 0 || CstPartSets + CstPartMids > CSTPART_MAXREGS || CstPartChans > 7
+      || h[10] != 128 || h[11] != CSTPICTURETOP || CstPartX0 >= CstPartX1 || CstPartX1 > 320 || CstPartWaitL > 0xe2 || CstPartWaitR > 0xe2) {           /* (the sprite lists' control words are made for this screen's origin) */
+    finishAccess();
+    KPrintF("PART: the file's header does not fit its length or the screen");
+    return FALSE;
+  }
+  CstPartFile = CstAllocVec( at, MEMF_ANY);
+  CstPartLists = CstAllocVec( CstPartListBytes, MEMF_CHIP);
+  CstPartState = CstAllocVec( sizeof( struct CstPartState) * (CstPartCount + 1), MEMF_ANY);
+  ULONG lines = CstPartY1 - CstPartY0 + 1;
+  CstPartBlockLongs = 1 + CstPartSets + lines * (2 + 2 * CstPartMids) + 2 * 2 * CSTMAXSPLITS + 3;
+  CstPartBlock = CstAllocVec( 4 * CstPartBlockLongs, MEMF_CHIP);
+  if( !CstPartFile || !CstPartLists || !CstPartState || !CstPartBlock || !CstPartNull) {
+    finishAccess();
+    KPrintF("PART: no memory");
+    CstPartStatus = 1;
+    CstParticlesFree();
+    return FALSE;
+  }
+  CopyMem( head, CstPartFile, CSTPART_HEADER);
+  BOOL ok = GfRead( CstPartFile + CSTPART_HEADER, at - CSTPART_HEADER) == at - CSTPART_HEADER
+         && GfRead( CstPartLists, CstPartListBytes) == CstPartListBytes;
+  finishAccess();
+  CstPartSet = (UWORD *) (CstPartFile + CSTPART_HEADER);
+  CstPartMid = CstPartSet + 2 * CstPartSets;
+  CstPartChan = CstPartMid + 5 * CstPartMids;
+  CstPartHeads = (struct CstPartHead *) (CstPartFile + headsAt);
+  CstPartWords = (UWORD *) (CstPartFile + wordsAt);
+  CstPartOffsets = (ULONG *) (CstPartFile + offsetsAt);
+  for(int i=0; ok && i<CstPartSets + CstPartMids; i++) {
+    UWORD reg = i < CstPartSets ? CstPartSet[2 * i] : CstPartMid[5 * (i - CstPartSets)];
+    ok = reg < 32;
+  }
+  for(int c=0; ok && c<CstPartChans; c++) ok = CstPartChan[c] >= 1 && CstPartChan[c] <= 7;
+  for(int i=0; ok && i<CstPartCount; i++) ok = CstPartHeads[i].first + CstPartHeads[i].count <= CstPartWordCount && CstPartHeads[i].count;
+  for(ULONG k=0; ok && k<(ULONG) CstPartFrames * CstPartChans; k++) ok = CstPartOffsets[k] + 4 <= CstPartListBytes && !(CstPartOffsets[k] & 1);
+  CstPartStatus = 1;
+  if( !ok) {
+    KPrintF("PART: the file is damaged");
+    CstParticlesFree();
+    return FALSE;
+  }
+  KPrintF("PART: loaded %ld particles, %ld frames at %ld a second, %ld bytes of sprite lists, block %ld bytes", (long) CstPartCount,
+          (long) CstPartFrames, (long) CstPartRate, (long) CstPartListBytes, (long) (4 * CstPartBlockLongs));
+  return TRUE;
+}
+
+/* particlesStart (): plays the loaded effect from frame 0; FALSE if nothing is loaded or a person has one of its sprites. */
+BOOL CstParticlesStart() {
+  if( CstPartStatus == 2) CstPartEnd( "restart");
+  if( CstPartStatus != 1) return FALSE;
+  UWORD blocked = 0;
+  for(int c=0; c<CstPartChans; c++) {
+    if( CstHwSpriteInUse( CstPartChan[c])) {
+      KPrintF("PART: sprite %ld is a person's: not started", (long) CstPartChan[c]);
+      return FALSE;
+    }
+    if( CstPartChan[c] >= 2) blocked |= 1 << (CstPartChan[c] - 2);
+  }
+  CstHwSpriteBlocked = blocked;
+  for(int i=0; i<CstPartCount; i++) {
+    CstPartState[i].x = CstPartHeads[i].x;
+    CstPartState[i].y = CstPartHeads[i].y;
+    CstPartState[i].next = 1;                /* (word 0 moves nothing) */
+  }
+  for(int i=0; i<2; i++) {
+    CstPartRects[i].buffer = NULL;
+    CstPartRects[i].y0 = 32767;
+    CstPartRects[i].y1 = -1;
+    CstPartRects[i].frame = -1;
+  }
+  CstPartInsideCount = -1;                  /* the tail writes the block at the end of this frame */
+  CstPartStarted = FALSE;
+  CstPartFrame = CstPartLastFrame = 0;
+  CstPartPasses = CstPartLate = CstPartWorstGap = 0;
+  CstPartStatus = 2;
+  CstSplitsDirty = TRUE;
+  KPrintF("PART: start");
+  return TRUE;
+}
+
+void CstParticlesStop() {
+  if( CstPartStatus == 2) CstPartEnd( "stop");
+}
+
+/* After the swap: the buffer to draw into loses last time's squares, and the frame of this pass is worked out (or the effect ends). */
+void CstParticlesPass() {
+  if( CstPartStatus != 2) return;
+  CstPartClear( CstPartRectOf( CstDrawBuffer));
+  if( !CstPartStarted) return;
+  int frame = (int) (((VblankTicks - CstPartStart) * CstPartRate) / 50);
+  if( frame >= CstPartFrames) {
+    CstPartEnd( "time");
+    return;
+  }
+  if( frame - CstPartLastFrame > 1) {
+    CstPartLate++;
+    if( (ULONG) (frame - CstPartLastFrame) > CstPartWorstGap) CstPartWorstGap = frame - CstPartLastFrame;
+  }
+  CstPartFrame = frame;
+}
+
+/* After the persons: the squares of this pass's frame are ORed into the plane, in front of everything. */
+void CstParticlesDraw() {
+  if( CstPartStatus != 2) return;
+  if( !CstPartStarted) {
+    CstPartStarted = TRUE;
+    CstPartStart = VblankTicks;
+    CstPartFrame = 0;
+  }
+  int frame = CstPartFrame;
+  struct CstPartRect *r = CstPartRectOf( CstDrawBuffer);
+  UBYTE *plane = (UBYTE *) CstDrawBuffer + CstPartPlane * 40 * 256;
+  WORD x0 = r->x0, x1 = r->x1, y0 = r->y0, y1 = r->y1;
+  WaitBlit();                                /* the persons' blits and the clear are done */
+  struct CstPartHead *head = CstPartHeads;
+  struct CstPartState *st = CstPartState;
+  for(int i=0; i<CstPartCount; i++, head++, st++) {
+    int k = frame - head->birth;
+    if( k < 0 || k >= head->count) continue;
+    UWORD *word = CstPartWords + head->first;
+    while( st->next <= k) {
+      UWORD w = word[st->next++];
+      st->x += ((WORD) w) >> 12;
+      st->y += ((WORD) (w << 4)) >> 12;
+    }
+    int n = word[k] & 7;
+    int x = st->x, y = st->y;
+    if( !n || x < 0 || y < 0 || x + n > 320 || y + n > 256) continue;
+    UBYTE *at = plane + y * 40 + ((x >> 4) << 1);
+    ULONG mask = CstPartMask[n][x & 15];
+    if( (x >> 4) == 19) {
+      UWORD m16 = mask >> 16;
+      for(int row=0; row<n; row++, at += 40) *(UWORD *) at |= m16;
+    } else {
+      for(int row=0; row<n; row++, at += 40) *(ULONG *) at |= mask;
+    }
+    if( (x >> 4) < x0) x0 = x >> 4;
+    if( ((x + n - 1) >> 4) > x1) x1 = (x + n - 1) >> 4;
+    if( y < y0) y0 = y;
+    if( y + n - 1 > y1) y1 = y + n - 1;
+  }
+  r->x0 = x0; r->x1 = x1; r->y0 = y0; r->y1 = y1;
+  r->frame = frame;
+  CstPartLastFrame = frame;
+  CstPartPasses++;
+}
+
+/* At the swap: the effect's sprites show the lists of the frame the buffer now on the screen was drawn with. */
+void CstParticlesSwap() {
+  if( CstPartStatus != 2) return;
+  struct CstPartRect *r = CstPartRectOf( CstViewBuffer);
+  for(int c=0; c<CstPartChans; c++)
+    CstPartSetSprite( CstPartChan[c], r->frame >= 0 ? (APTR) ((UBYTE *) CstPartLists + CstPartOffsets[r->frame * CstPartChans + c]) : CstPartNull);
+}
+
+/* printConsole ("PLANE5"): the set bits of the effect's plane inside its window in both buffers (A11.4: 0 after the end). */
+void CstParticlesCount() {
+  ULONG *buffers[2] = { CstDrawBuffer, CstViewBuffer };
+  for(int b=0; b<2; b++) {
+    ULONG bits = 0;
+    UBYTE *plane = (UBYTE *) buffers[b] + 4 * 40 * 256;
+    for(int y=7; y<171 && buffers[b]; y++)
+      for(int x=1; x<39; x++) {
+        UBYTE v = plane[y * 40 + x];
+        while( v) { bits += v & 1; v >>= 1; }
+      }
+    KPrintF("PART: plane 5 of buffer %ld has %ld bits set on lines 7-170, x 8-311", (long) b, (long) bits);
+  }
 }
 
 /* To make the picture of a z-buffer layer: the plane is cleared, then the rectangle of the layer (any x and width) is set to ones.
@@ -1056,6 +1526,8 @@ void CstDisplayCursor(UWORD x, UWORD y, UWORD height, UBYTE *spritedata)
 
 void CstFreeBuffer( ) {
   CstForgetSavedAreas();
+  CstParticlesFree();
+  CstPartFreeLater();
   if( CstDrawBuffer) CstFreeVec(CstDrawBuffer);
   if( CstViewBuffer) CstFreeVec(CstViewBuffer);
   if( CstCopperList) CstFreeVec(CstCopperList);
@@ -2118,6 +2590,7 @@ void CstSwapBuffer( ) {
   copword[CSTBPL5HIGH] = highword;
 
   CstHwSpriteSwap();    /* the sprites of the persons go to the screen with the picture they were drawn for (custom_hwsprite.c) */
+  CstParticlesSwap();   /* (A11) and a particle effect's sprites with theirs */
 }
 
 BOOL CstReserveBackdrop(int width, int height) {

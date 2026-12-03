@@ -64,4 +64,12 @@ BOOL CstHwSprite( UWORD *block, int height, int x, int y);
 void CstHwSpriteSwap();
 void CstUnfreeze();
 void CstInitVBlankHandler();
+BOOL CstParticlesLoad( int fileNumber);   /* A11: particlesLoad, particlesStart, particlesStop, particlesFree (custom.c) */
+BOOL CstParticlesStart();
+void CstParticlesStop();
+void CstParticlesFree();
+void CstParticlesPass();        /* after the swap: the draw buffer loses last time's squares */
+void CstParticlesDraw();        /* after the persons: this pass's squares */
+void CstParticlesSwap();        /* at the swap: the effect's sprites */
+void CstParticlesCount();       /* printConsole ("PLANE5") */
 void CstVBlankHandler();

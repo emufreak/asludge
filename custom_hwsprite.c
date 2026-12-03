@@ -40,6 +40,8 @@ static int CstHwSpriteUsed[2];                /* the channels a set holds */
 static int CstHwSpriteBack = 0;               /* the set that drawPeople fills; the other one is on the screen */
 static BOOL CstHwSpriteReady = FALSE;
 static int CstHwSpriteLogged = -1;            /* the number of sprites the last swap showed: a change is logged */
+UWORD CstHwSpriteBlocked = 0;                 /* (A11) channels a particle effect owns (bit k: sprite 2 + k): no person gets them, the swap
+                                                 leaves their pointers to the effect (custom.c CstParticlesSwap) */
 
 static BOOL CstHwSpriteInit() {
   if( CstHwSpriteReady) return TRUE;
@@ -86,6 +88,7 @@ void CstHwSpriteBegin() {
 BOOL CstHwSprite( UWORD *block, int height, int x, int y) {
   if( !CstHwSpriteInit()) return FALSE;
   int channel = CstHwSpriteUsed[CstHwSpriteBack];
+  while( channel < CSTHWCHANNELS && (CstHwSpriteBlocked & (1 << channel))) channel++;     /* (A11) the effect's channels are skipped */
   if( channel >= CSTHWCHANNELS) return FALSE;
   if( height > CSTHWMAXROWS) height = CSTHWMAXROWS;
 
@@ -121,9 +124,17 @@ void CstHwSpriteSwap() {
     KPrintF("HW: %ld sprites on the screen", (long) CstHwSpriteLogged);
   }
   for(int k=0; k<CSTHWCHANNELS; k++) {
+    if( CstHwSpriteBlocked & (1 << k)) continue;                    /* (A11) a particle effect's channel */
     ULONG ptr = (ULONG) (k < CstHwSpriteUsed[shown] ? CstHwSpriteBuffer[shown][k] : CstHwSpriteNull);
     UWORD *entry = CstClCursor + 4 * (CSTHWFIRST + k);
     entry[1] = (UWORD) (ptr >> 16);
     entry[3] = (UWORD) (ptr & 0xffff);
   }
+}
+
+/* (A11) Does a person have the hardware sprite `sprite` (2 to 7) in either set, the one on the screen or the one being filled? */
+BOOL CstHwSpriteInUse( int sprite) {
+  if( !CstHwSpriteReady || sprite < CSTHWFIRST || sprite >= CSTHWFIRST + CSTHWCHANNELS) return FALSE;
+  int k = sprite - CSTHWFIRST;
+  return k < CstHwSpriteUsed[0] || k < CstHwSpriteUsed[1];
 }
