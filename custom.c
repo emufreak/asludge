@@ -1032,7 +1032,7 @@ static ULONG *CstCopperSplits( ULONG *cl) {
 #define CSTWAITH(line, hp) (((((ULONG) (line)) & 0xff) << 24) | ((((ULONG) (hp)) & 0xfe) << 16) | 0x00010000 | 0xFFFE)
 
 struct CstPartHead { UWORD birth, count; WORD x, y; ULONG first; };     /* as in the file: 12 bytes */
-struct CstPartState { WORD x, y; UWORD next; UWORD pad; };               /* the corner after `next` words */
+struct CstPartState { UWORD *base, *cur; WORD x, y; UWORD birth, count; };   /* the corner after the word at cur (its words start at base) */
 struct CstPartRect { ULONG *buffer; WORD x0, x1, y0, y1; WORD frame; };  /* words x0..x1, rows y0..y1 (y1 < y0: none) */
 
 extern volatile ULONG VblankTicks;      /* main.c */
@@ -1355,7 +1355,10 @@ BOOL CstParticlesStart() {
   for(int i=0; i<CstPartCount; i++) {
     CstPartState[i].x = CstPartHeads[i].x;
     CstPartState[i].y = CstPartHeads[i].y;
-    CstPartState[i].next = 1;                /* (word 0 moves nothing) */
+    CstPartState[i].base = CstPartWords + CstPartHeads[i].first;
+    CstPartState[i].cur = CstPartState[i].base;   /* (word 0 moves nothing) */
+    CstPartState[i].birth = CstPartHeads[i].birth;
+    CstPartState[i].count = CstPartHeads[i].count;
   }
   for(int i=0; i<2; i++) {
     CstPartRects[i].buffer = NULL;
@@ -1405,45 +1408,43 @@ void CstParticlesDraw() {
   int frame = CstPartFrame;
   struct CstPartRect *r = CstPartRectOf( CstDrawBuffer);
   UBYTE *plane = (UBYTE *) CstDrawBuffer + CstPartPlane * 40 * 256;
-  WORD x0 = r->x0, x1 = r->x1, y0 = r->y0, y1 = r->y1;
+  WORD y0 = r->y0, y1 = r->y1;
   WaitBlit();                                /* the persons' blits and the clear are done */
   ULONG lineStart = ((*(volatile ULONG *) 0xdff004) >> 8) & 0x1ff;
-  struct CstPartHead *head = CstPartHeads;
-  struct CstPartState *st = CstPartState;
-  /* Everything here is in chip RAM, which the five-plane display also reads, so the loop is counted in memory accesses: the corner is
-     kept in registers while the frame's words are added and written back once, and a square that stays inside one word of the plane
-     (most) is ORed as a word, not as a misaligned longword (two accesses of the bus each way). */
-  for(int i=0; i<CstPartCount; i++, head++, st++) {
-    int k = frame - head->birth;
-    if( k < 0 || k >= head->count) continue;
-    UWORD *word = CstPartWords + head->first;
-    int x = st->x, y = st->y, next = st->next;
-    if( next <= k) {
+  /* Everything is in chip RAM on an A1200 without fast RAM, the code and the stack included, and the five-plane display reads it too: the
+     loop must fit the 68020's instruction cache (256 bytes) and keep its variables in registers. So a particle's state holds pointers,
+     only the rows are tracked (the clear restores whole rows), and a square inside one word of the plane is ORed as a word. */
+  const ULONG *masks = &CstPartMask[0][0];
+  struct CstPartState *st = CstPartState, *stEnd = CstPartState + CstPartCount;
+  for( ; st < stEnd; st++) {
+    UWORD k = (UWORD) (frame - st->birth);           /* (a particle not born yet wraps round to a big number) */
+    if( k >= st->count) continue;
+    UWORD *want = st->base + k, *cur = st->cur;
+    int x = st->x, y = st->y;
+    if( __builtin_expect( cur < want, 1)) {     /* (once a pass for a live particle: kept in line, in the cache with the rest) */
       do {
-        UWORD w = word[next++];
+        UWORD w = *++cur;
         x += ((WORD) w) >> 12;
         y += ((WORD) (w << 4)) >> 12;
-      } while( next <= k);
+      } while( cur < want);
+      st->cur = cur;
       st->x = x;
       st->y = y;
-      st->next = next;
     }
-    int n = word[k] & 7;
-    if( !n || x < 0 || y < 0 || x + n > 320 || y + n > 256) continue;
-    UBYTE *at = plane + y * 40 + ((x >> 4) << 1);
-    ULONG mask = CstPartMask[n][x & 15];
+    int n = *want & 7;
+    if( !n || (UWORD) x > 320 - 7 || (UWORD) y > 256 - 7) continue;
+    UBYTE *at = plane + (y << 5) + (y << 3) + ((x >> 3) & ~1);
+    ULONG mask = masks[(n << 4) + (x & 15)];
     if( (x & 15) + n <= 16) {
       UWORD m16 = mask >> 16;
-      for(int row=0; row<n; row++, at += 40) *(UWORD *) at |= m16;
+      do { *(UWORD *) at |= m16; at += 40; } while( --n);
     } else {
-      for(int row=0; row<n; row++, at += 40) *(ULONG *) at |= mask;
+      do { *(ULONG *) at |= mask; at += 40; } while( --n);
     }
-    if( (x >> 4) < x0) x0 = x >> 4;
-    if( ((x + n - 1) >> 4) > x1) x1 = (x + n - 1) >> 4;
     if( y < y0) y0 = y;
-    if( y + n - 1 > y1) y1 = y + n - 1;
+    if( y + 6 > y1) y1 = y + 6;
   }
-  r->x0 = x0; r->x1 = x1; r->y0 = y0; r->y1 = y1;
+  r->x0 = 0; r->x1 = 19; r->y0 = y0; r->y1 = y1 > 255 ? 255 : y1;
   r->frame = frame;
   CstPartLastFrame = frame;
   CstPartPasses++;
