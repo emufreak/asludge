@@ -1060,6 +1060,7 @@ static BOOL CstPartStarted;             /* frame 0 has been drawn */
 static int CstPartFrame, CstPartLastFrame;
 static ULONG CstPartPasses, CstPartLate, CstPartWorstGap;
 static ULONG CstPartWorstLines;        /* the longest plot of a pass, in raster lines (the clear runs in the blitter meanwhile) */
+static ULONG CstPartAllLines;          /* the plots' lines, all told (the average is this over the passes) */
 static struct CstPartRect CstPartRects[2];
 static ULONG CstPartMask[8][16];        /* n pixels from column s of a longword */
 static ULONG CstPartBlockReturn = 0;    /* the address the block jumps back to, as written into it */
@@ -1210,8 +1211,9 @@ static void CstPartEnd( const char *why) {
   CstHwSpriteBlocked = 0;
   CstPartStatus = 1;
   CstSplitsDirty = TRUE;          /* the jump goes out of the tail at the end of this frame */
-  KPrintF("PART: end (%s) at frame %ld; %ld passes drew, %ld late, worst gap %ld, longest plot %ld lines", why,
-          (long) CstPartLastFrame, (long) CstPartPasses, (long) CstPartLate, (long) CstPartWorstGap, (long) CstPartWorstLines);
+  KPrintF("PART: end (%s) at frame %ld; %ld passes drew, %ld late, worst gap %ld; plot %ld lines a pass, %ld at most", why,
+          (long) CstPartLastFrame, (long) CstPartPasses, (long) CstPartLate, (long) CstPartWorstGap,
+          (long) (CstPartPasses ? CstPartAllLines / CstPartPasses : 0), (long) CstPartWorstLines);
 }
 
 /* What was given up while the Copper or the sprite DMA might still read it goes back now (CstApplySplits, at line 302). */
@@ -1364,7 +1366,7 @@ BOOL CstParticlesStart() {
   CstPartInsideCount = -1;                  /* the tail writes the block at the end of this frame */
   CstPartStarted = FALSE;
   CstPartFrame = CstPartLastFrame = 0;
-  CstPartPasses = CstPartLate = CstPartWorstGap = CstPartWorstLines = 0;
+  CstPartPasses = CstPartLate = CstPartWorstGap = CstPartWorstLines = CstPartAllLines = 0;
   CstPartStatus = 2;
   CstSplitsDirty = TRUE;
   KPrintF("PART: start");
@@ -1408,21 +1410,29 @@ void CstParticlesDraw() {
   ULONG lineStart = ((*(volatile ULONG *) 0xdff004) >> 8) & 0x1ff;
   struct CstPartHead *head = CstPartHeads;
   struct CstPartState *st = CstPartState;
+  /* Everything here is in chip RAM, which the five-plane display also reads, so the loop is counted in memory accesses: the corner is
+     kept in registers while the frame's words are added and written back once, and a square that stays inside one word of the plane
+     (most) is ORed as a word, not as a misaligned longword (two accesses of the bus each way). */
   for(int i=0; i<CstPartCount; i++, head++, st++) {
     int k = frame - head->birth;
     if( k < 0 || k >= head->count) continue;
     UWORD *word = CstPartWords + head->first;
-    while( st->next <= k) {
-      UWORD w = word[st->next++];
-      st->x += ((WORD) w) >> 12;
-      st->y += ((WORD) (w << 4)) >> 12;
+    int x = st->x, y = st->y, next = st->next;
+    if( next <= k) {
+      do {
+        UWORD w = word[next++];
+        x += ((WORD) w) >> 12;
+        y += ((WORD) (w << 4)) >> 12;
+      } while( next <= k);
+      st->x = x;
+      st->y = y;
+      st->next = next;
     }
     int n = word[k] & 7;
-    int x = st->x, y = st->y;
     if( !n || x < 0 || y < 0 || x + n > 320 || y + n > 256) continue;
     UBYTE *at = plane + y * 40 + ((x >> 4) << 1);
     ULONG mask = CstPartMask[n][x & 15];
-    if( (x >> 4) == 19) {
+    if( (x & 15) + n <= 16) {
       UWORD m16 = mask >> 16;
       for(int row=0; row<n; row++, at += 40) *(UWORD *) at |= m16;
     } else {
@@ -1440,6 +1450,7 @@ void CstParticlesDraw() {
   ULONG lineEnd = ((*(volatile ULONG *) 0xdff004) >> 8) & 0x1ff;
   ULONG lines = lineEnd >= lineStart ? lineEnd - lineStart : lineEnd + 313 - lineStart;
   if( lines > CstPartWorstLines) CstPartWorstLines = lines;
+  CstPartAllLines += lines;
 }
 
 /* At the swap: the effect's sprites show the lists of the frame the buffer now on the screen was drawn with. */
