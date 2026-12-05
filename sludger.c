@@ -1077,6 +1077,7 @@ void sludgeDisplay () {
 	CstBuildScaledSprites();
     if( varfadeOut) CstFadeOut();
     if( varfadeIn) CstFadeIn();
+	CstFadeTableLog();	// (A12) the line of a table fade that has ended
 	displayCursor();
 	drawPeople();		// works out the persons' pictures and places, and records the ones the blitter draws (A7.1)
 	CstRestoreScreen();	// puts the backdrop back under last time's persons, unless nothing changed

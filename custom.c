@@ -103,6 +103,9 @@ UWORD CstFadedRegisters = 0;    /* the registers a fade has taken from the palet
 UWORD CstFadeSpeed = 1;
 static UWORD CstFadeStep = 1;   /* the speed of the fade that runs */
 
+static void CstFtCancel();              /* the table fades (A12), below the fades by passes */
+static void CstFtPaletteLoaded();
+
 static UWORD CstStepChannel( UWORD value, UWORD target) {
   if( value < target) return target - value > CstFadeStep ? value + CstFadeStep : target;
   if( value > target) return value - target > CstFadeStep ? value - CstFadeStep : target;
@@ -165,6 +168,7 @@ static UWORD CstClampChannel( int level) {
 
 /* fadeOut (count, r, g, b): the first `count` registers fade to the colour, each channel 0 to 15. */
 void CstStartFadeOut( int count, int r, int g, int b) {
+  CstFtCancel();      /* (A12) a fade by passes takes over from a table fade where it stands */
   CstFadeColour = (CstClampChannel( r) << 8) | (CstClampChannel( g) << 4) | CstClampChannel( b);
   numColorsAdapt = CstClampRegisters( count);
   if( numColorsAdapt > CstFadedRegisters) CstFadedRegisters = numColorsAdapt;
@@ -176,6 +180,7 @@ void CstStartFadeOut( int count, int r, int g, int b) {
 
 /* fadeIn (count): the first `count` registers fade to their palette. */
 void CstStartFadeIn( int count) {
+  CstFtCancel();
   numColorsAdapt = CstClampRegisters( count);
   CstFadeStep = CstFadeSpeed;
   varfadeOut = 0;
@@ -200,6 +205,274 @@ void CstFadeIn() {
   CstRefreshSplits();
 }
 
+/* ---- Table fades (A12: fadeTableLoad, fadeTableStart, fadeTableRatio, fadeTableTicks) ------------------------------------------ */
+
+/* The original shows a fade as a few whole EGA palettes in a row, with a blend of two neighbouring colours for a frame or four at each
+   step (wiki/queries/graves-ending-fades.md). tools/amiga/fadetables.py works that out for each of the 16 colours and writes a table
+   file: for each kind of fade and each colour, the words the colour shows from each ratio rho (0 to 4096) on. This fade moves a ratio and shows
+   the word of each register's colour at it. Nothing about a room or a colour is in the engine: the file names the colours (the words
+   the colours have at rho 0) and a register is the colour whose word its palette entry has.
+     - rho moves by 1 / frames of the whole way every frame, from where it is (a fade from part way is shorter, as the original's). It comes from
+       VblankTicks, so a pass that takes longer than a frame does not stretch the fade; the colour words are written by the frame interrupt,
+       once a frame, so a blend that lasts one frame is not skipped by a slow pass.
+     - The registers it moves are 0 to 15 and those of the fade mask (E14), which the fades by passes take too. A register whose
+       palette word is none of the colours keeps its word.
+     - The interrupt comes at raster line 301 (the Copper's own), when the Copper is done with its list: a word written then shows in the
+       next frame's first lines, without a tear.
+     - A fade by passes, started while a table fade holds the registers, takes over where they are. */
+
+#define CSTFT_UNITS 4096
+#define CSTFT_MAXKINDS 4
+#define CSTFT_HEADER 12
+
+extern volatile ULONG VblankTicks;      /* main.c */
+
+static UBYTE *CstFtFile = NULL;                         /* the table file (any memory) */
+static UWORD CstFtKinds = 0;
+static struct { const UWORD *entries; UWORD count; } CstFtColours[CSTFT_MAXKINDS][16];     /* a colour's entries: rho, word, rho, word, ... */
+static UWORD CstFtIndex[16];                            /* the entry each colour shows now */
+static BYTE CstFtOf[32];                                /* the colour each register of the fade shows, -1: none */
+static UWORD CstFtMatched, CstFtUnmatched;              /* for the log */
+static volatile UWORD CstFtRho = 0;                     /* the ratio now, 0 to 4096 */
+static UWORD CstFtRho0 = 0, CstFtTarget = 0, CstFtLength = 0, CstFtKind = 0;
+static ULONG CstFtStart = 0;                            /* VblankTicks of the start */
+static volatile BOOL CstFtRunning = FALSE;             /* rho is moving */
+static volatile BOOL CstFtBusy = FALSE;                /* the game is changing the state: the interrupt leaves this frame alone */
+static BOOL CstFtOwns = FALSE;                         /* a table fade holds the registers (rho above 0, or moving) */
+static volatile BOOL CstFtFinished = FALSE;            /* the interrupt reached the target: the log line is the next pass's */
+static ULONG CstFtTook = 0;
+static ULONG CstFtWrites = 0, CstFtSkipped = 0;        /* the frames the interrupt wrote the colours in, and those it left alone (the game was changing the state) */
+
+static void CstFtFree() {
+  CstFtBusy = TRUE;
+  CstFtRunning = FALSE;
+  if( CstFtOwns) {
+    CstFtOwns = FALSE;
+    CstFadedRegisters = 0;
+    CstFadedMask = 0;
+  }
+  if( CstFtFile) CstFreeVec( CstFtFile);
+  CstFtFile = NULL;
+  CstFtKinds = 0;
+  CstFtRho = 0;
+  CstFtBusy = FALSE;
+}
+
+/* fadeTableLoad (file): reads the table file; FALSE (and a log line) if the file is not one. A new load replaces the old table. */
+BOOL CstFadeTableLoad( int fileNumber) {
+  CstFtFree();
+  ULONG length = openFileFromNum( fileNumber);
+  UBYTE head[CSTFT_HEADER];
+  if( length < CSTFT_HEADER || GfRead( head, CSTFT_HEADER) != CSTFT_HEADER) {
+    finishAccess();
+    KPrintF("FADET: the file can't be read");
+    return FALSE;
+  }
+  UWORD *h = (UWORD *) head;
+  if( head[0] != 'A' || head[1] != 'F' || head[2] != 'A' || head[3] != 'D' || h[2] != 1 || h[3] < 1 || h[3] > CSTFT_MAXKINDS || h[4] != 16 || h[5] != CSTFT_UNITS) {
+    finishAccess();
+    KPrintF("FADET: not a fade table file of version 1");
+    return FALSE;
+  }
+  UBYTE *file = CstAllocVec( length, MEMF_ANY);
+  if( !file) {
+    finishAccess();
+    KPrintF("FADET: no memory");
+    return FALSE;
+  }
+  CopyMem( head, file, CSTFT_HEADER);
+  BOOL ok = GfRead( file + CSTFT_HEADER, length - CSTFT_HEADER) == length - CSTFT_HEADER;
+  finishAccess();
+  UWORD kinds = h[3];
+  ULONG at = CSTFT_HEADER;
+  for(int k=0; ok && k<kinds; k++) {
+    for(int c=0; ok && c<16; c++) {
+      if( at + 2 > length) { ok = FALSE; break; }
+      UWORD n = *(UWORD *) (file + at);
+      at += 2;
+      if( !n || at + 4UL * n > length) { ok = FALSE; break; }
+      const UWORD *e = (const UWORD *) (file + at);
+      ok = e[0] == 0;
+      for(int i=0; ok && i<n; i++) ok = e[2 * i] <= CSTFT_UNITS && e[2 * i + 1] <= 0xfff && (!i || e[2 * i] > e[2 * i - 2]);
+      CstFtColours[k][c].entries = e;
+      CstFtColours[k][c].count = n;
+      at += 4UL * n;
+    }
+  }
+  if( !ok || at != length) {
+    CstFreeVec( file);
+    KPrintF("FADET: the file is damaged");
+    return FALSE;
+  }
+  CstFtFile = file;
+  CstFtKinds = kinds;
+  KPrintF("FADET: loaded %ld kinds, %ld bytes", (long) kinds, (long) length);
+  return TRUE;
+}
+
+/* The registers of the fade, each with the colour its palette word is. */
+static void CstFtMatch() {
+  CstFtMatched = CstFtUnmatched = 0;
+  for(int r=0; r<32; r++) {
+    CstFtOf[r] = -1;
+    if( r == 31 || !CstPalette || !CstRegisterFades( r, 16, CstFadedMask)) continue;
+    for(int c=0; c<16; c++) {
+      if( CstFtColours[CstFtKind][c].entries[1] == CstPalette[r]) { CstFtOf[r] = c; break; }
+    }
+    if( CstFtOf[r] >= 0) CstFtMatched++; else CstFtUnmatched++;
+  }
+}
+
+/* The words of the ratio into the Copper list: each colour moves to its entry for rho, up or down the list, and each register takes its colour's word. */
+static void CstFtShow( UWORD rho) {
+  UWORD words[16];
+  CstFtRho = rho;
+  for(int c=0; c<16; c++) {
+    const UWORD *e = CstFtColours[CstFtKind][c].entries;
+    UWORD last = CstFtColours[CstFtKind][c].count - 1;
+    UWORD i = CstFtIndex[c];
+    while( i < last && e[2 * (i + 1)] <= rho) i++;
+    while( i > 0 && e[2 * i] > rho) i--;
+    CstFtIndex[c] = i;
+    words[c] = e[2 * i + 1];
+  }
+  for(int r=0; r<31; r++)
+    if( CstFtOf[r] >= 0) CstClColor[2 * r + 1] = words[(int) CstFtOf[r]];
+  CstRefreshSplits();     /* (a split puts a register back to the word it has in the list) */
+}
+
+/* A fade back to rho 0 is over: the registers show their palette again (the words of rho 0 are the palette's), and a palette load writes them again. */
+static void CstFtRelease() {
+  CstFtOwns = FALSE;
+  CstFadedRegisters = 0;
+  CstFadedMask = 0;
+}
+
+/* Called by the frame interrupt (main.c), once a frame, after VblankTicks. */
+void CstFadeTableTick() {
+  if( !CstFtRunning) return;
+  if( CstFtBusy) {
+    CstFtSkipped++;
+    return;
+  }
+  CstFtWrites++;
+  ULONG elapsed = VblankTicks - CstFtStart;
+  UWORD rho = CstFtTarget;
+  if( elapsed < CstFtLength) {
+    UWORD delta = (UWORD) ((elapsed << 12) / CstFtLength);
+    if( CstFtTarget > CstFtRho0) rho = CstFtRho0 + delta < CstFtTarget ? CstFtRho0 + delta : CstFtTarget;
+    else rho = delta < CstFtRho0 ? CstFtRho0 - delta : 0;
+  }
+  CstFtShow( rho);
+  if( rho == CstFtTarget) {
+    CstFtRunning = FALSE;
+    CstFtTook = elapsed;
+    CstFtFinished = TRUE;
+    if( rho == 0) CstFtRelease();
+  }
+}
+
+/* fadeTableStart (kind, frames, out): rho moves to 1 (out) or 0 from where it is, 1 / frames of the way a frame; 0 frames takes it there at once. */
+void CstFadeTableStart( int kind, int frames, int out) {
+  if( !CstFtFile || kind < 0 || kind >= CstFtKinds || !CstClColor) {
+    KPrintF("FADET: no table, or no kind %ld", (long) kind);
+    return;
+  }
+  CstFtBusy = TRUE;
+  varfadeOut = 0;
+  varfadeIn = 0;
+  CstFtKind = kind;
+  CstFadedMask |= CstFadeMask;
+  if( CstFadedRegisters < 16) CstFadedRegisters = 16;
+  CstFtMatch();
+  for(int c=0; c<16; c++) CstFtIndex[c] = 0;
+  CstFtOwns = TRUE;
+  CstFtRho0 = CstFtRho;
+  CstFtTarget = out ? CSTFT_UNITS : 0;
+  CstFtLength = frames < 0 ? 0 : frames > 65535 ? 65535 : frames;
+  CstFtStart = VblankTicks;
+  CstFtFinished = FALSE;
+  CstFtWrites = CstFtSkipped = 0;
+  if( !CstFtLength || CstFtRho0 == CstFtTarget) {
+    CstFtRunning = FALSE;
+    CstFtShow( CstFtTarget);
+    if( !CstFtTarget) CstFtRelease();
+    CstFtTook = 0;
+    CstFtFinished = TRUE;
+  } else {
+    CstFtShow( CstFtRho0);
+    CstFtRunning = TRUE;
+  }
+  CstFtBusy = FALSE;
+  KPrintF("FADET: kind %ld, %ld frames, %s from rho %ld; %ld registers matched, %ld not", (long) kind, (long) frames, out ? "out" : "in",
+          (long) CstFtRho0, (long) CstFtMatched, (long) CstFtUnmatched);
+}
+
+/* A fade by passes starts: it takes the registers as they are. */
+static void CstFtCancel() {
+  CstFtRunning = FALSE;
+  CstFtOwns = FALSE;
+}
+
+/* A palette is loaded while a table fade holds the registers: its words are the registers' colours from now on. */
+static void CstFtPaletteLoaded() {
+  if( !CstFtOwns) return;
+  CstFtBusy = TRUE;
+  CstFtMatch();
+  CstFtBusy = FALSE;
+}
+
+int CstFadeTableRatio() {
+  return CstFtRho;
+}
+
+/* The frames since the last fadeTableStart: a script waits for the time of a fade by this, not by passes (a pass can be longer than a frame). */
+int CstFadeTableTicks() {
+  ULONG ticks = VblankTicks - CstFtStart;
+  return ticks > 0x7fffffffUL ? 0x7fffffff : (int) ticks;
+}
+
+/* Called by the game loop once a pass: the line of a fade that has ended (the interrupt can't log). */
+void CstFadeTableLog() {
+  if( CstFtFinished) {
+    CstFtFinished = FALSE;
+    KPrintF("FADET: reached rho %ld after %ld frames, the colours written in %ld, left alone in %ld", (long) CstFtRho, (long) CstFtTook, (long) CstFtWrites, (long) CstFtSkipped);
+  }
+}
+
+#ifdef FADETEST
+/* A test build (build-engine.ps1 -Define FADETEST): printConsole ("FHOLD kind rho") shows the kind at the ratio and stays there (the pictures of
+   A12.3), printConsole ("FREGS") logs the ratio and the 32 colour words the Copper list holds. */
+void CstFadeTableHold( int kind, int rho) {
+  if( !CstFtFile || kind < 0 || kind >= CstFtKinds || rho < 0 || rho > CSTFT_UNITS) return;
+  CstFtBusy = TRUE;
+  CstFtRunning = FALSE;
+  varfadeOut = 0;
+  varfadeIn = 0;
+  CstFtKind = kind;
+  CstFadedMask |= CstFadeMask;
+  if( CstFadedRegisters < 16) CstFadedRegisters = 16;
+  CstFtMatch();
+  for(int c=0; c<16; c++) CstFtIndex[c] = 0;
+  CstFtOwns = TRUE;
+  CstFtShow( rho);
+  if( !rho) CstFtRelease();
+  CstFtBusy = FALSE;
+}
+
+void CstFadeTableRegisters() {
+  CstFtBusy = TRUE;     /* (the interrupt leaves the frame alone: the ratio and the words are of one frame) */
+  KPrintF("FREGS: rho %ld, ticks %ld, running %ld, owns %ld, faded %ld", (long) CstFtRho, (long) CstFadeTableTicks(), (long) CstFtRunning, (long) CstFtOwns, (long) CstFadedRegisters);
+  for(int half=0; half<2; half++) {
+    long w[16];
+    for(int i=0; i<16; i++) w[i] = CstClColor[2 * (16 * half + i) + 1];
+    KPrintF("FREGS: %ld-%ld: %03lx %03lx %03lx %03lx %03lx %03lx %03lx %03lx %03lx %03lx %03lx %03lx %03lx %03lx %03lx %03lx", (long) (16 * half), (long) (16 * half + 15),
+            w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15]);
+  }
+  CstFtBusy = FALSE;
+}
+#endif
+
 /* To load the palette of a backdrop into the Copper list: the registers a fade has taken keep their colour. */
 static void CstLoadPaletteIntoCopper() {
   if( !CstPalette) return;
@@ -209,6 +482,7 @@ static void CstLoadPaletteIntoCopper() {
     register_ += 2;
   }
   CstLoadPalette = 0;
+  CstFtPaletteLoaded();
   CstRefreshSplits();
 }
 

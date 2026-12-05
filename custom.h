@@ -73,3 +73,11 @@ void CstParticlesDraw();        /* after the persons: this pass's squares */
 void CstParticlesSwap();        /* at the swap: the effect's sprites */
 void CstParticlesCount();       /* printConsole ("PLANE5") */
 void CstVBlankHandler();
+BOOL CstFadeTableLoad( int fileNumber);   /* A12: fadeTableLoad, fadeTableStart, fadeTableRatio, fadeTableTicks (custom.c) */
+void CstFadeTableStart( int kind, int frames, int out);
+int CstFadeTableRatio();
+int CstFadeTableTicks();
+void CstFadeTableTick();        /* the frame interrupt's part (main.c) */
+void CstFadeTableLog();         /* once a pass: the line of a fade that has ended */
+void CstFadeTableHold( int kind, int rho);      /* FADETEST builds: printConsole ("FHOLD kind rho") */
+void CstFadeTableRegisters();   /* FADETEST builds: printConsole ("FREGS") */

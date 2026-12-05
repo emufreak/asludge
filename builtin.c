@@ -93,7 +93,8 @@ int paramNum[] = {-1, 0, 1, 1, -1, -1, 1, 4, 4, 1, 0, 0, 8, -1,		// SAY -> MOVEM
 	5, 1, 4, 1,									// addZBufferLayer, printConsole, fadeOut, fadeIn
 	6, 0, 5, 4, 1, -1, 1, 1,					// setCopperSplit, clearCopperSplits, fillArea, saveArea, restoreArea, removeZBufferLayer, freeCostume, setFadeMask
 	3, 1,										// setHitMargin, setFadeSpeed
-	1, 0, 0, 0									// particlesLoad, particlesStart, particlesStop, particlesFree
+	1, 0, 0, 0,									// particlesLoad, particlesStart, particlesStop, particlesFree
+	1, 3, 0, 0									// fadeTableLoad, fadeTableStart, fadeTableRatio, fadeTableTicks
 };
 
 #pragma mark -
@@ -429,6 +430,24 @@ builtIn(printConsole)
 #ifdef LEAKTRACK
     if (newText[0] == 'L' && newText[1] == 'E' && newText[2] == 'A' && newText[3] == 'K' && newText[4] == 'S' && !newText[5]) {
         CstLeakDump();
+        CstFreeVec(newText);
+        return BR_CONTINUE;
+    }
+#endif
+#ifdef FADETEST
+    /* A test build (build-engine.ps1 -Define FADETEST): "FHOLD kind rho" shows a table fade at that ratio and holds it, "FREGS" logs the colour words (A12.3) */
+    if (newText[0] == 'F' && newText[1] == 'H' && newText[2] == 'O' && newText[3] == 'L' && newText[4] == 'D' && newText[5] == ' ') {
+        int kind = 0, rho = 0;
+        char *p = newText + 6;
+        while (*p >= '0' && *p <= '9') kind = kind * 10 + (*p++ - '0');
+        while (*p == ' ') p++;
+        while (*p >= '0' && *p <= '9') rho = rho * 10 + (*p++ - '0');
+        CstFadeTableHold (kind, rho);
+        CstFreeVec(newText);
+        return BR_CONTINUE;
+    }
+    if (newText[0] == 'F' && newText[1] == 'R' && newText[2] == 'E' && newText[3] == 'G' && newText[4] == 'S' && !newText[5]) {
+        CstFadeTableRegisters ();
         CstFreeVec(newText);
         return BR_CONTINUE;
     }
@@ -3030,6 +3049,47 @@ builtIn(particlesFree)
 	return BR_CONTINUE;
 }
 
+//fadeTableLoad( file ): reads the fade table file (tools/amiga/fadetables.py: the original's fades as whole EGA palettes); TRUE if it was read.
+//A new load replaces the old table. A12.
+builtIn(fadeTableLoad)
+{
+	UNUSEDALL
+	int fileNumber;
+	if (! getValueType(&fileNumber, SVT_FILE, &fun -> stack -> thisVar)) return BR_ERROR;
+	trimStack (&fun -> stack);
+	setVariable (&fun -> reg, SVT_INT, CstFadeTableLoad (fileNumber));
+	return BR_CONTINUE;
+}
+
+//fadeTableStart( kind, frames, out ): the table's ratio moves to 1 (out: TRUE) or to 0 from where it is, 1 / frames of the way every frame
+//(a fade from part way is shorter); 0 frames takes it there at once. The registers 0 to 15 and the fade mask's show the table's colours at the ratio.
+//Takes over from a fade by passes (fadeOut, fadeIn) and ends one that is running.
+builtIn(fadeTableStart)
+{
+	UNUSEDALL
+	int v[3];
+	if (! popIntegers (fun, 3, v)) return BR_ERROR;
+	CstFadeTableStart (v[0], v[1], v[2]);
+	return BR_CONTINUE;
+}
+
+//fadeTableRatio(): the table's ratio now, 0 (clear) to 4096 (faded out)
+builtIn(fadeTableRatio)
+{
+	UNUSEDALL
+	setVariable (&fun -> reg, SVT_INT, CstFadeTableRatio ());
+	return BR_CONTINUE;
+}
+
+//fadeTableTicks(): the frames since the last fadeTableStart (counted by the frame interrupt, so a script can wait out the time of a fade
+//with passes that take longer than a frame)
+builtIn(fadeTableTicks)
+{
+	UNUSEDALL
+	setVariable (&fun -> reg, SVT_INT, CstFadeTableTicks ());
+	return BR_CONTINUE;
+}
+
 #define FUNC(special,name)		{builtIn_ ## name},
 static struct builtInFunctionData builtInFunctionArray[] =
 {
@@ -3218,6 +3278,10 @@ FUNC (TRUE, particlesLoad)
 FUNC (TRUE, particlesStart)
 FUNC (TRUE, particlesStop)
 FUNC (TRUE, particlesFree)
+FUNC (TRUE, fadeTableLoad)
+FUNC (TRUE, fadeTableStart)
+FUNC (TRUE, fadeTableRatio)
+FUNC (TRUE, fadeTableTicks)
 };
 #undef FUNC
 
