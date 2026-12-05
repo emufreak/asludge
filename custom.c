@@ -348,6 +348,15 @@ static void CstFtRelease() {
   CstFadedMask = 0;
 }
 
+#ifdef FADETEST
+/* A test build: what the interrupt's table work costs, in colour clocks (0.28 microseconds; a raster line is 227), from the beam's position (VPOSR/VHPOSR). */
+static ULONG CstFtTickSum = 0, CstFtTickMax = 0, CstFtTickCount = 0;
+static ULONG CstFtBeam() {
+  ULONG v = *(volatile ULONG *) 0xDFF004;          /* VPOSR, VHPOSR */
+  return (((v >> 8) & 511) * 227) + 2 * (v & 255);
+}
+#endif
+
 /* Called by the frame interrupt (main.c), once a frame, after VblankTicks. */
 void CstFadeTableTick() {
   if( !CstFtRunning) return;
@@ -355,6 +364,9 @@ void CstFadeTableTick() {
     CstFtSkipped++;
     return;
   }
+#ifdef FADETEST
+  ULONG beam0 = CstFtBeam();
+#endif
   CstFtWrites++;
   ULONG elapsed = VblankTicks - CstFtStart;
   UWORD rho = CstFtTarget;
@@ -370,6 +382,13 @@ void CstFadeTableTick() {
     CstFtFinished = TRUE;
     if( rho == 0) CstFtRelease();
   }
+#ifdef FADETEST
+  {
+    ULONG d = (CstFtBeam() + 313UL * 227 - beam0) % (313UL * 227);
+    CstFtTickSum += d; CstFtTickCount++;
+    if( d > CstFtTickMax) CstFtTickMax = d;
+  }
+#endif
 }
 
 /* fadeTableStart (kind, frames, out): rho moves to 1 (out) or 0 from where it is, 1 / frames of the way a frame; 0 frames takes it there at once. */
@@ -437,6 +456,10 @@ void CstFadeTableLog() {
   if( CstFtFinished) {
     CstFtFinished = FALSE;
     KPrintF("FADET: reached rho %ld after %ld frames, the colours written in %ld, left alone in %ld", (long) CstFtRho, (long) CstFtTook, (long) CstFtWrites, (long) CstFtSkipped);
+#ifdef FADETEST
+    KPrintF("FADET: the interrupt's work took %ld colour clocks on average and %ld at most, in %ld frames (a line is 227)", (long) (CstFtTickCount ? CstFtTickSum / CstFtTickCount : 0), (long) CstFtTickMax, (long) CstFtTickCount);
+    CstFtTickSum = CstFtTickMax = CstFtTickCount = 0;
+#endif
   }
 }
 
