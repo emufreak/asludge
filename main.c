@@ -228,13 +228,22 @@ static const UWORD dummyCopper[] = {
 void interruptHandler() {
 	FrameCounter++;
 	VblankTicks++;
-	CstFadeTableTick();		// (A12) a table fade's colour words for the next frame (custom.c); nothing to do when none runs
     // KPrintF("VB Interrupt started\n");
 	__asm  volatile ("move.l #0,%d0");
 
 }
 
+// (A12) A table fade's colour words are written at the vertical blank, by an interrupt server of their own. Keep the frame interrupt
+// above short: the game loop waits for it, and what it does delays the start of the next pass. The fade work was called from it at first
+// (4 to 7 raster lines in a fade, and a few instructions more in every frame), the loop's wait for lines 300 and 301 missed its window in
+// most passes, and the game ran at 25 frames a second.
+static ULONG fadeInterruptHandler() {
+	CstFadeTableTick();
+	return 0;			// Z set: the servers behind this one run too
+}
+
 struct Interrupt *vbInt;
+static struct Interrupt *fadeInt;
 
 int main(int argc, char *argv[]) {
 
@@ -323,10 +332,24 @@ int main(int argc, char *argv[]) {
 
 	AddIntServer( INTB_COPER, vbInt);
 
+	if (fadeInt = AllocMem(sizeof(struct Interrupt), MEMF_PUBLIC|MEMF_CLEAR))
+	{
+		fadeInt->is_Node.ln_Type = NT_INTERRUPT;
+		fadeInt->is_Node.ln_Pri = -60;
+		fadeInt->is_Node.ln_Name = "VertB-Asludge-fade";
+		fadeInt->is_Code = (void (*)()) fadeInterruptHandler;
+		AddIntServer( INTB_VERTB, fadeInt);
+	}
+
 	KPrintF("Starting main_sludge\n");
 
 	main_sludge(argc, argv);
 	KPrintF("main_sludge ended");   /* the game loop ends when quitGame () is called */
+
+	if (fadeInt) {		// the vertical blank goes on after the program has gone
+		RemIntServer( INTB_VERTB, fadeInt);
+		FreeMem( fadeInt, sizeof(struct Interrupt));
+	}
 
 
 

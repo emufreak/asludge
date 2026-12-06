@@ -213,12 +213,13 @@ void CstFadeIn() {
    the word of each register's colour at it. Nothing about a room or a colour is in the engine: the file names the colours (the words
    the colours have at rho 0) and a register is the colour whose word its palette entry has.
      - rho moves by 1 / frames of the whole way every frame, from where it is (a fade from part way is shorter, as the original's). It comes from
-       VblankTicks, so a pass that takes longer than a frame does not stretch the fade; the colour words are written by the frame interrupt,
+       VblankTicks, so a pass that takes longer than a frame does not stretch the fade; the colour words are written by an interrupt,
        once a frame, so a blend that lasts one frame is not skipped by a slow pass.
      - The registers it moves are 0 to 15 and those of the fade mask (E14), which the fades by passes take too. A register whose
        palette word is none of the colours keeps its word.
-     - The interrupt comes at raster line 301 (the Copper's own), when the Copper is done with its list: a word written then shows in the
-       next frame's first lines, without a tear.
+     - The interrupt is the vertical blank's (raster line 0). The Copper takes the colours in the first lines of a frame, above the
+       picture, so a word written then shows without a tear, in this frame or the next. It is not the frame interrupt of line 301,
+       which the game loop waits for: the work here takes 4 to 7 raster lines (main.c).
      - A fade by passes, started while a table fade holds the registers, takes over where they are. */
 
 #define CSTFT_UNITS 4096
@@ -357,8 +358,9 @@ static ULONG CstFtBeam() {
 }
 #endif
 
-/* Called by the frame interrupt (main.c), once a frame, after VblankTicks. */
-void CstFadeTableTick() {
+/* Called by the vertical-blank interrupt (main.c), once a frame. noinline: its saved registers must not end up in the interrupt server,
+   whose last instruction has to leave the Z flag set. */
+__attribute__((noinline)) void CstFadeTableTick() {
   if( !CstFtRunning) return;
   if( CstFtBusy) {
     CstFtSkipped++;
@@ -1244,10 +1246,10 @@ void CstRefreshSplits() {
   }
 }
 
-/* Called by the game loop right after it has waited for the end of the frame, at raster line 300 or 301. The Copper raises its
+/* Called by the game loop right after it has waited for the end of the frame, at raster line 300 or later. The Copper raises its
    interrupt at line 301 (the last instruction but one of the list) and then stops at the end of the list until the next frame
    starts, so from line 302 on nothing reads the tail and it can be written as a whole: 20 or 30 longs, a few microseconds, with
-   the next frame's first instructions (the sprites, the colours) a good ten lines away. */
+   the next frame's first instructions (the sprites, the colours) some lines away. */
 void CstApplySplits() {
   if( CstSplitsDirty) {
     CstSplitsDirty = FALSE;
