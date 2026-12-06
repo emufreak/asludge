@@ -20,6 +20,10 @@
 #include "sludger.h"
 #include "talk.h"
 #include "variable.h"
+#include "profile.h"
+#ifdef PROFILE
+extern int numUserFunc;
+#endif
 
 #define PATHSLASH '/'
 #define MAX_PATH        1024          // maximum size of a path name
@@ -29,7 +33,7 @@ extern struct settingsStruct gameSettings;
 extern FLOAT cameraZoom;
 extern int specialSettings;
 extern struct variableStack ** noStack;
-extern UWORD FrameCounter;
+extern volatile UWORD FrameCounter;
 
 int dialogValue = 0;
 
@@ -40,6 +44,10 @@ int weAreDoneSoQuit;
 
 int main_sludge(int argc, char *argv[])
 {
+#ifdef PROFILE
+	KPrintF("PROF: code starts at %lx\n", (long) &main_sludge);
+	ProfStackFill ();
+#endif
 
 	/* Dimensions of our window. */
 	//AMIGA TODO: Maybe remove as there will be no windowed mode
@@ -133,7 +141,11 @@ int main_sludge(int argc, char *argv[])
 	//initSoundStuff (hMainWindow); Todo Amiga: Maybe move soundstuff here
 	KPrintF("Start new function num\n");
 	startNewFunctionNum (0, 0, NULL, noStack, TRUE);
+#ifdef PROFILE
+	ProfInit (numUserFunc);
+#endif
 
+	CsiOpenKeyboard ();
 	KPrintF("Starting main loop");
 
 	volatile struct Custom *custom = (struct Custom*)0xdff000;
@@ -143,13 +155,18 @@ int main_sludge(int argc, char *argv[])
 
 	while ( !weAreDoneSoQuit ) {
 		//custom->color[0] = 0xf00;
+		PROF_ENTER (PFC_DISPLAY);
 		sludgeDisplay ();
+		PROF_LEAVE ();
 		CsiCheckInput();
 		walkAllPeople();
 		handleInput();
 		//custom->color[0] = 0x000;
 		//WaitVbl();
+        CstFrameStats (FrameCounter > 0);
+        CstCountFrame ();   // the frames per second that getFramesPerSecond () returns
         FrameCounter = 2;
+		PROF_ENTER (PFC_WAIT);
 		while( FrameCounter < gameSettings.refreshRate)
 		{
 		}
@@ -174,10 +191,14 @@ int main_sludge(int argc, char *argv[])
 			vpos=*(volatile ULONG*)0xDFF004;
 			vpos&=0x1ff00;
 		}
+		CstFadeTableTick ();	// (A12) a table fade's colour words for the next frame, while the Copper is done with its list (custom.c)
+		CstApplySplits ();   // the Copper splits that changed in this pass are written now, with the Copper done with its list (custom.c)
 
+		PROF_LEAVE ();
 		FrameCounter = 0;
 	}
 	//Amiga Cleanup
+	CsiCloseKeyboard ();
 	CstFreeVec(sludgeFile);
 }
 

@@ -2,17 +2,22 @@
 #include "backdrop.h"
 #include "custom.h"
 #include "fileset.h"
+#include "gamefile.h"
 #include "graphics.h"
 #include "moreio.h"
 #include "stringy.h"
 #include "support/gcc8_c_support.h"
 
-//#define EMULATOR
+#define EMULATOR
 
 struct zBufferData *zBuffer;
 int zBufferNr;
 
-void addZBufferLayer (int x, int y, int width, int height, int yz) {
+static int lastLayerId = 0;
+
+/* addZBufferLayer: a panel that hides the characters behind it, whose picture is the rectangle in front of them. Returns the
+   number that removeZBufferLayer takes. */
+int addZBufferLayer (int x, int y, int width, int height, int yz) {
 
 	struct zBufferData *createthis = CstAllocVec(sizeof(struct zBufferData), MEMF_ANY);
 	createthis->width = sceneWidth;
@@ -20,6 +25,7 @@ void addZBufferLayer (int x, int y, int width, int height, int yz) {
 	createthis->topx = 0;
 	createthis->topy = 0;
 	createthis->yz = yz;
+	createthis->layerId = ++lastLayerId > 0 ? lastLayerId : (lastLayerId = 1);
 	createthis->nextPanel = zBuffer;
 
 	zBuffer = createthis;
@@ -27,12 +33,32 @@ void addZBufferLayer (int x, int y, int width, int height, int yz) {
 	UWORD size = sceneWidth * sceneHeight / 8;
 	createthis->bitplane = CstAllocVec( size, MEMF_CHIP);
 	CstCreateZBufferLayer (createthis->bitplane, x, y, width, height);
+	CstPictureChanged ();	// the persons' masks may be other ones now (A7.1)
+	return createthis->layerId;
+}
 
+/* removeZBufferLayer: take a layer off again. Number 0 means the newest one that addZBufferLayer made. The panels of the room's
+   z-buffer file are not touched. */
+BOOL removeZBufferLayer (int layerId) {
+	struct zBufferData **link = &zBuffer;
+	while (*link) {
+		struct zBufferData *panel = *link;
+		if (panel->layerId != 0 && (layerId == 0 || panel->layerId == layerId)) {
+			*link = panel->nextPanel;
+			CstFreeVec(panel->bitplane);
+			CstFreeVec(panel);
+			CstPictureChanged ();
+			return TRUE;
+		}
+		link = &panel->nextPanel;
+	}
+	return FALSE;
 }
 
 void killZBuffer () {
 	struct zBufferData *zbuffercursor =  zBuffer;
     zBufferNr = 0;
+	CstPictureChanged ();
 
 	while(zbuffercursor) {
 		struct zBufferData *deleteme = zbuffercursor;
@@ -53,13 +79,13 @@ BOOL setZBuffer (unsigned int y) {
 
 	if (! openFileFromNum (y)) return FALSE;
 
-	if (FGetC (bigDataFile) != 'a' || FGetC (bigDataFile) != 's' || FGetC (bigDataFile) != 'z' || FGetC (bigDataFile) != 'b')
+	if (GfGetC () != 'a' || GfGetC () != 's' || GfGetC () != 'z' || GfGetC () != 'b')
 	{
 		 KPrintF("Not a Z-buffer file");
 		 return FALSE;
 	}
 
-	UWORD numelements = FGetC(bigDataFile);
+	UWORD numelements = GfGetC();
 
 	UWORD size;
 	UWORD count;
@@ -77,10 +103,11 @@ BOOL setZBuffer (unsigned int y) {
 		currentitem->topx = get2bytes (bigDataFile);
 		currentitem->topy = get2bytes (bigDataFile);
 		currentitem->yz = get2bytes (bigDataFile);
+		currentitem->layerId = 0;
 
 		UWORD size = currentitem->width * currentitem->height / 8;
 		currentitem->bitplane = CstAllocVec( size, MEMF_CHIP);
-		count = FRead( bigDataFile, currentitem->bitplane, 1, size);
+		count = GfRead( currentitem->bitplane, size);
 
 		if(numelements > 0) {
 			currentitem->nextPanel = CstAllocVec(sizeof(struct zBufferData), MEMF_ANY);
@@ -97,6 +124,7 @@ BOOL setZBuffer (unsigned int y) {
 
 	finishAccess ();
 
+	CstPictureChanged ();
 	return TRUE;
 }
 
@@ -124,7 +152,7 @@ void saveZBuffer(BPTR fp) {
 }
 
 BOOL restoreZBuffer(BPTR fp) {
-	killZBuffer();
+	killZBuffer();		// (it counts as a change of the picture)
 	UWORD count = get2bytes(fp);
 	if (count == 0) return TRUE;
 
@@ -137,6 +165,7 @@ BOOL restoreZBuffer(BPTR fp) {
 		current->topx   = get2bytes(fp);
 		current->topy   = get2bytes(fp);
 		current->yz     = get2bytes(fp);
+		current->layerId = 0;
 		UWORD size = current->width * current->height / 8;
 		current->bitplane = CstAllocVec(size, MEMF_CHIP);
 		FRead(fp, current->bitplane, 1, size);

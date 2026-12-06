@@ -43,7 +43,32 @@ int TF_abs (int a) {
 }
 
 
-BOOL addPerson(int x, int y, int objNum, struct persona *p) {
+/* To free the persona of a person that made it: the three animations of the one-direction persona that getCostumeFromVar makes of an
+   animation (each takes its count off its sprite bank, and a bank that nothing uses any more is unloaded), the array and the persona.
+   A persona that a costume variable holds is not the person's: the variable is not counted, and the game uses the costume again (a
+   freed costume in use was the A5 hang). */
+static void freeOwnedPersona(struct onScreenPerson *person) {
+	if (!person->ownsPersona || !person->myPersona) return;
+	for (int i = 0; i < 3; i++)
+		deleteAnim(person->myPersona->animation[i]);
+	CstFreeVec(person->myPersona->animation);
+	CstFreeVec(person->myPersona);
+	person->myPersona = NULL;
+	person->ownsPersona = FALSE;
+}
+
+/* To free a costume that a script made with costume (...) and does not use any more (the built-in freeCostume): its animations (each
+   takes its count off its sprite bank, and a bank that nothing uses any more is unloaded), the array and the persona. No person may
+   show it and no variable may be used again: the engine does not count the variables that hold a costume. */
+void freeCostumePersona(struct persona *p) {
+	if (!p) return;
+	for (int i = 0; i < p->numDirections * 3; i++)
+		if (p->animation[i]) deleteAnim(p->animation[i]);
+	CstFreeVec(p->animation);
+	CstFreeVec(p);
+}
+
+BOOL addPerson(int x, int y, int objNum, struct persona *p, BOOL owned) {
 
 	struct onScreenPerson *newPerson = CstAllocVec(sizeof(struct onScreenPerson), MEMF_ANY);
     if (!newPerson) return FALSE;
@@ -73,7 +98,10 @@ BOOL addPerson(int x, int y, int objNum, struct persona *p) {
     newPerson->b = 0;
     newPerson->colourmix = 0;
     newPerson->transparency = 0;
+    newPerson->scaleStep = 0;
+    newPerson->scaleFrame = -1;
     newPerson->myPersona = p;
+    newPerson->ownsPersona = owned;
 
     setFrames(newPerson, ANI_STAND);
 
@@ -114,14 +142,16 @@ void animatePerson (int obj, struct personaAnimation * fram) { // Set a new SING
     }
 }
 
-void animatePersonUsingPersona (int obj, struct persona * per) { // Set a new costume
+void animatePersonUsingPersona (int obj, struct persona * per, BOOL owned) { // Set a new costume
     struct onScreenPerson * moveMe = findPerson(obj);
     if (moveMe) {
         // if (moveMe -> continueAfterWalking) abortFunction (moveMe -> continueAfterWalking);
         // moveMe -> continueAfterWalking = NULL;
         // moveMe -> walking = false;
         moveMe -> spinning = FALSE;
+        if (moveMe -> myPersona != per) freeOwnedPersona(moveMe);   // the one it made for itself: it was lost, and its banks stayed loaded
         moveMe -> myPersona = per;
+        moveMe -> ownsPersona = owned;
         rethinkAngle(moveMe);
         if (moveMe->walking) {
             setFrames(moveMe, ANI_WALK);
@@ -312,6 +342,8 @@ BOOL doBorderStuff (struct onScreenPerson * moveMe) {
 
 void drawPeople () {
 
+	CstHwSpriteBegin ();
+	CstPeopleBegin ();		// A7.1: the persons that are blitted are recorded as they are found and drawn by CstDrawPeople
 	shufflePeople ();
 
 	struct onScreenPerson * thisPerson = allPeople;
@@ -359,7 +391,11 @@ void drawPeople () {
 			if (m != 2) {
 				BOOL r = FALSE;
 
-				r = scaleSprite ( &myAnim->theSprites->bank.sprites[fNum], thisPerson, m);
+				if (myAnim->theSprites->bank.type == 1) {
+					r = hardwareSprite ( &myAnim->theSprites->bank.sprites[fNum], thisPerson);	// a sprite bank: a hardware sprite (A6)
+				} else {
+					r = scaleSprite ( &myAnim->theSprites->bank.sprites[fNum], thisPerson, m);
+				}
 				if (r) {
 					if (thisPerson -> thisType -> screenName[0]) {
 						if (personRegion.thisType != thisPerson -> thisType) lastRegion = NULL;
@@ -393,13 +429,13 @@ void drawPeople () {
 
 
 struct onScreenPerson * findPerson (int v) {
-	KPrintF("findPerson started\n");
+	// (quiet) KPrintF("findPerson started\n");
 	struct onScreenPerson * thisPerson = allPeople;
 	while (thisPerson) {
 		if (v == thisPerson -> thisType -> objectNum) break;
 		thisPerson = thisPerson -> next;
 	}
-	KPrintF("findPerson complete\n");
+	// (quiet) KPrintF("findPerson complete\n");
 	return thisPerson;
 }
 
@@ -438,7 +474,7 @@ BOOL forceWalkingPerson (int x, int y, int objNum, struct loadedFunction * func,
 }
 
 BOOL handleClosestPoint (int * setX, int * setY, int * setPoly) {
-	KPrintF("handleClosestPoint started\n");
+	// (quiet) KPrintF("handleClosestPoint started\n");
 	int gotX = 320, gotY = 200, gotPoly = -1, i, j, xTest1, yTest1,
 		xTest2, yTest2, closestX, closestY, oldJ, currentDistance = 0xFFFFF,
 		thisDistance;
@@ -506,14 +542,7 @@ void killAllPeople () {
 		allPeople -> continueAfterWalking = NULL;
 		killPeople = allPeople;
 		allPeople = allPeople -> next;
-		// ToDo. Make proper memory handling for animation so that this works.
-        // for (int i = 0; i < 3; i++)
-		//	deleteAnim(killPeople->myPersona->animation[i]);
-		// CstFreeVec(killPeople->myPersona->animation);
-		// CstFreeVec(killPeople->myPersona);
-        // if( killPeople->myAnim) {
-        //    deleteAnim(killPeople->myAnim);
-        // }
+		freeOwnedPersona(killPeople);   // what the person made for itself; a costume variable's persona stays
 
 		removeObjectType (killPeople -> thisType);
 		CstFreeVec(killPeople);
@@ -537,14 +566,7 @@ void killMostPeople() {
             // Gone from the list... now free some memory
             if (killPeople->continueAfterWalking) abortFunction(killPeople->continueAfterWalking);
             killPeople->continueAfterWalking = NULL;
-            // ToDo. Make proper memory handling for animation so that this works.
-            // for (int i = 0; i < 3; i++)
-		    //	deleteAnim(killPeople->myPersona->animation[i]);
-		    // CstFreeVec(killPeople->myPersona->animation);
-		    // CstFreeVec(killPeople->myPersona);
-            // if( killPeople->myAnim) {
-            //    deleteAnim(killPeople->myAnim);
-            // }
+            freeOwnedPersona(killPeople);   // what the person made for itself (a prop's animation); a costume variable's persona stays
 
             removeObjectType(killPeople->thisType);
             CstFreeVec(killPeople);
@@ -617,6 +639,7 @@ BOOL loadPeople (BPTR fp) {
 		}
 
 		me -> myPersona = CstAllocVec( sizeof( struct persona), MEMF_ANY);
+		me -> ownsPersona = FALSE;   // (a loaded costume is freed by nobody yet; the 3-animation free is for a copy of an animation)
 		if (!(me -> myPersona)) {
 			KPrintF("loadPeople: Cannot allocate memory");
 			return FALSE;
@@ -685,7 +708,7 @@ void makeSilent (struct onScreenPerson me) {
 }
 
 BOOL makeWalkingPerson (int x, int y, int objNum, struct loadedFunction * func, int di) {
-	KPrintF("makeWalkingPerson started\n");
+	// (quiet) KPrintF("makeWalkingPerson started\n");
 	if (x == 0 && y == 0) return FALSE;
 	if (currentFloor -> numPolygons == 0) return FALSE;
 	struct onScreenPerson * moveMe = findPerson (objNum);
@@ -719,7 +742,7 @@ BOOL makeWalkingPerson (int x, int y, int objNum, struct loadedFunction * func, 
 
 	doBorderStuff (moveMe);
 	if (walkMe (moveMe, FALSE) || moveMe -> spinning) {
-		KPrintF("makeWalkingPerson: continueAfterWalking set to %d\n", &objNum);
+		// (quiet) KPrintF("makeWalkingPerson: continueAfterWalking set to %d\n", &objNum);
 		moveMe -> continueAfterWalking = func;
 		return TRUE;
 	} else {
@@ -768,10 +791,7 @@ void removeOneCharacter (int i) {
         p->continueAfterWalking = NULL;
         struct onScreenPerson ** killPeople;
 
-		for (int i = 0; i < 3; i++)
-			deleteAnim(p->myPersona->animation[i]);
-		CstFreeVec(p->myPersona->animation);
-		CstFreeVec(p->myPersona);
+		freeOwnedPersona(p);
 
         for (killPeople = &allPeople;
             *killPeople != p;
@@ -1072,6 +1092,7 @@ BOOL setPersonExtra (int thisNum, int extra) {
 void setScale (short int h, short int d) {
 	scaleHorizon = h;
 	scaleDivide = d;
+	CstScaleChanged (h, d);
 }
 
 void setShown (BOOL h, int ob) {

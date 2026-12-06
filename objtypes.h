@@ -16,9 +16,11 @@ struct objectType {
 	int speechGap, walkSpeed, wrapSpeech, spinSpeed;
 	unsigned short int flags;
 	struct combination * allCombis;
+	short hitMarginX, hitMarginY;			// setHitMargin: the mouse is over a person of this object this many pixels outside the frame of its picture (0: only inside it)
 };
 
 int getCombinationFunction (int withThis, int thisObject);
+void setObjectHitMargin (int objectNum, int x, int y);
 struct objectType * findObjectType (int i);
 BOOL initObjectTypes ();
 struct objectType * loadObjectType (int i);

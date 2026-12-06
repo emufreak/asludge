@@ -7,7 +7,9 @@
 #include "sprbanks.h"
 #include "sprites.h"
 #include "fileset.h"
+#include "gamefile.h"
 #include "moreio.h"
+#include "objtypes.h"
 #include "support/gcc8_c_support.h"
 
 extern int cameraX, cameraY;
@@ -17,6 +19,10 @@ extern struct inputType input;
 void forgetSpriteBank (struct loadedSpriteBank * forgetme)
 {
 	struct spriteBank *spritebanktoforget = &forgetme->bank;
+
+	CstPictureChanged ();	// a bank loaded later may lie where this one did: pictures are told apart by address (A7.1)
+
+	CstForgetScaledSprites(forgetme);
 
 	for (int i = 0; i < spritebanktoforget->total; i++) {
 		struct sprite *cursprite = &spritebanktoforget->sprites[i];
@@ -28,24 +34,29 @@ void forgetSpriteBank (struct loadedSpriteBank * forgetme)
 	CstFreeVec(spritebanktoforget->sprites);
 
 
-	struct loadedSpriteBank *precedingbank = allLoadedBanks;
-
-	while(precedingbank != NULL && precedingbank->next->ID != forgetme->ID)
+	// Take the bank out of the chain (newest bank first, so the one to forget is often the head). The old loop started at the head
+	// and read precedingbank->next->ID, which for the head, or for any bank, ran off the end of the chain and read address 0:
+	// harmless on the Amiga at -O0 and -O1, but at -O2 the compiler concludes from that dereference that ->next is never NULL,
+	// drops the NULL test and the loop never ends (the engine hung at the second font change).
+	if (allLoadedBanks == forgetme)
 	{
-		precedingbank = precedingbank->next;
+		allLoadedBanks = forgetme->next;
 	}
+	else
+	{
+		struct loadedSpriteBank *precedingbank = allLoadedBanks;
 
-	if(precedingbank)
-	{
-		//Forget element in the middle of the chain or the last one
-		precedingbank->next = forgetme->next;
-		CstFreeVec( forgetme);
-	} else
-	{
-		//Forget first element in the chain
-		allLoadedBanks = allLoadedBanks->next;
-		CstFreeVec( forgetme);
+		while (precedingbank != NULL && precedingbank->next != forgetme)
+		{
+			precedingbank = precedingbank->next;
+		}
+
+		if (precedingbank)
+		{
+			precedingbank->next = forgetme->next;
+		}
 	}
+	CstFreeVec( forgetme);
 }
 
 BOOL loadSpriteBank (int fileNum, struct spriteBank *loadhere) {
@@ -63,7 +74,7 @@ BOOL loadSpriteBank (int fileNum, struct spriteBank *loadhere) {
 	}
 
 	get2bytes(bigDataFile); // Ignore first 2 bytes
-	loadhere->type = FGetC(bigDataFile);
+	loadhere->type = GfGetC();
 	total = get2bytes(bigDataFile);
 
 	if (total <= 0) {
@@ -92,8 +103,13 @@ BOOL loadSpriteBank (int fileNum, struct spriteBank *loadhere) {
 		loadhere->sprites[i].height = get2bytes(bigDataFile);
 		loadhere->sprites[i].xhot = get2bytes(bigDataFile);
 		loadhere->sprites[i].yhot = get2bytes(bigDataFile);
+		if (loadhere->type == 1) {		// a sprite bank's hotspot may lie outside the picture (a wisp's window is cut to its ink): two's complement
+			loadhere->sprites[i].xhot = (WORD) loadhere->sprites[i].xhot;
+			loadhere->sprites[i].yhot = (WORD) loadhere->sprites[i].yhot;
+		}
+		loadhere->sprites[i].steps = NULL;
 
-		UWORD size;
+		UWORD size = 0;	// a bank type the switch below does not know reads nothing and fails, instead of an undefined size
 
 		switch( loadhere->type)
 		{
@@ -113,8 +129,8 @@ BOOL loadSpriteBank (int fileNum, struct spriteBank *loadhere) {
 				break;
 		}
 
-		loadhere->sprites[i].data = CstAllocVec(sizeof(UWORD) * size, MEMF_CHIP);
-		UWORD count = FRead(bigDataFile, loadhere->sprites[i].data, 2, size / 2);
+		loadhere->sprites[i].data = CstAllocVec(size, MEMF_CHIP);		// (the size was doubled before: sizeof (UWORD) * size, with size in bytes)
+		UWORD count = GfRead(loadhere->sprites[i].data, size & ~1) / 2;
 		if (!count) {
 			KPrintF("loadSpriteBank: Cannot read sprite Data from File\n");
 			return FALSE;
@@ -127,8 +143,41 @@ BOOL loadSpriteBank (int fileNum, struct spriteBank *loadhere) {
 	return TRUE;
 }
 
+/* Is the mouse over the frame of a person's picture (from x1, y1 to x2, y2 on the screen, both ends in)? An object that setHitMargin gave
+   an extra size counts the frame as that much bigger on every side: a small picture that changes all the time (a wisp) is easier to hit. */
+static BOOL mouseOverFrame (struct onScreenPerson * thisPerson, int x1, int y1, int x2, int y2)
+{
+	struct objectType * t = thisPerson -> thisType;
+	if (t) {
+		x1 -= t -> hitMarginX;
+		x2 += t -> hitMarginX;
+		y1 -= t -> hitMarginY;
+		y2 += t -> hitMarginY;
+	}
+	return input.mouseX >= x1 && input.mouseX <= x2 && input.mouseY >= y1 && input.mouseY <= y2;
+}
+
+/* A person whose animation comes from a type 1 bank (a hardware sprite, custom_hwsprite.c): placed as scaleSprite places a blit, shown by
+   a sprite channel instead. The same test says whether the mouse is over it. */
+BOOL hardwareSprite (struct sprite *single, struct onScreenPerson * thisPerson)
+{
+	int x = thisPerson->x;
+	int y = thisPerson->y;
+	if (!(thisPerson->extra & EXTRA_FIXTOSCREEN)) {
+		x -= cameraX;
+		y -= cameraY;
+	}
+	int x1 = x - single->xhot;		// (no quirk for a negative hotspot here: the bank's own numbers, tools/amiga/amigaart.py)
+	int y1 = y - (single->yhot - thisPerson->floaty);
+
+	CstHwSprite (single->data, single->height, x1, y1);
+
+	return mouseOverFrame (thisPerson, x1, y1, x1 + single->width, y1 + single->height);
+}
+
 BOOL scaleSprite (struct sprite *single, struct onScreenPerson * thisPerson, BOOL mirror)
 {
+	single = CstSpriteForPerson(single, thisPerson);	// the copy at the character's size, if the room has copies
 	WORD x =  thisPerson->x; // - single->xhot;
 	WORD y =  thisPerson->y; // - single->yhot;
 
@@ -158,8 +207,5 @@ BOOL scaleSprite (struct sprite *single, struct onScreenPerson * thisPerson, BOO
 
     CstScaleSprite( single, thisPerson, x1, y1,SCREEN);
 
-	if (input.mouseX >= x1 && input.mouseX <= x2 && input.mouseY >= y1 && input.mouseY <= y2) {
-		return TRUE;
-	}
-	return FALSE;
+	return mouseOverFrame (thisPerson, x1, y1, x2, y2);
 }

@@ -79,6 +79,11 @@ void memclr(void* dest, unsigned long len) { // dest: 16bit-aligned, len: multip
 __attribute__((optimize("no-tree-loop-distribute-patterns"))) 
 void* memset(void *dest, int val, unsigned long len) {
 	unsigned char *ptr = (unsigned char *)dest;
+	if (val == 0 && !(((unsigned long) dest | len) & 3)) {		/* the usual case: whole longwords of zero (a byte move costs 0.8 microseconds on an A1200) */
+		unsigned long *lp = (unsigned long *) dest;
+		for (len >>= 2; len; len--) *lp++ = 0;
+		return dest;
+	}
 	while(len-- > 0)
 		*ptr++ = val;
 	return dest;
@@ -88,6 +93,16 @@ __attribute__((optimize("no-tree-loop-distribute-patterns")))
 void* memcpy(void *dest, const void *src, unsigned long len) {
 	char *d = (char *)dest;
 	const char *s = (const char *)src;
+	if (len >= 32 && SysBase) {									/* exec's CopyMem copies 16 bytes at a time: 5.5 ms for 4 KB was the byte loop */
+		CopyMem((APTR) src, dest, len);
+		return dest;
+	}
+	if (!(((unsigned long) d | (unsigned long) s | len) & 3)) {
+		unsigned long *dl = (unsigned long *) d;
+		const unsigned long *sl = (const unsigned long *) s;
+		for (len >>= 2; len; len--) *dl++ = *sl++;
+		return dest;
+	}
 	while(len--)
 		*d++ = *s++;
 	return dest;
@@ -109,15 +124,21 @@ void* memmove(void *dest, const void *src, unsigned long len) {
 	return dest;
 }
 
-// vbcc
-typedef unsigned char *va_list;
-#define va_start(ap, lastarg) ((ap)=(va_list)(&lastarg+1)) 
+// The compiler's own va_list and va_start. The old vbcc-style one (ap = &lastarg + 1) only works while the last named
+// parameter really lives on the stack where the caller put it, and that holds only for a function that is not inlined or
+// register-allocated. KPrintF used to be pinned to noinline and O1; it needs neither now. Same change in stringy.c (sprintf).
+#include <stdarg.h>
 
 void KPutCharX();
 void PutChar();
 
-__attribute__((noinline)) __attribute__((optimize("O1")))
+// A run to see the game at the speed a player gets it logs nothing: gamedata.ini with DEBUGMODE=0 sets this to 0 (the default is 1,
+// every test and tour reads the log). Under the debugger the formatting and the trap cost time; on a real machine there is no trap.
+int KLogOn = 1;
+
+__attribute__((noinline))
 void KPrintF(const char* fmt, ...) {
+	if (!KLogOn) return;
 	va_list vl;
 	va_start(vl, fmt);
 	long(*UaeDbgLog)(long mode, const char* string) = (long(*)(long, const char*))0xf0ff60;
@@ -125,12 +146,18 @@ void KPrintF(const char* fmt, ...) {
 		char temp[128];
 		RawDoFmt((CONST_STRPTR)fmt, vl, PutChar, temp);
 		UaeDbgLog(86, temp);
-	} else {
+	}
+#ifdef SERIAL_LOG
+	// Without the UAE trap (a real Amiga) the text goes to the serial port through exec's RawPutChar, which waits for the UART for
+	// every character: at 9600 baud a 100-character line stops the game for 100 ms, and the game logs a line every two seconds
+	// and at every text box. A game for a real machine writes nothing; build with -DSERIAL_LOG to log to a serial cable.
+	else {
 		RawDoFmt((CONST_STRPTR)fmt, vl, KPutCharX, 0);
 	}
+#endif
 }
 
-int main();
+int main(int argc, char *argv[]);
 
 extern void (*__preinit_array_start[])() __attribute__((weak));
 extern void (*__preinit_array_end[])() __attribute__((weak));
@@ -152,7 +179,11 @@ __attribute__((used)) __attribute__((section(".text.unlikely"))) void _start() {
 	for (i = 0; i < count; i++)
 		__init_array_start[i]();
 
-	main();
+	// main reads argc and argv. They used to be left out, so main took whatever stood on the stack above _start's return
+	// address: at -O0 that was _start's own locals (count and i, both 0, hence "argc == 0": the game is found in game/), at -O1
+	// it is what AmigaDOS left there, and main_sludge went on to Open () a wild pointer. argc == 0 is the behaviour the engine
+	// was written and tested with.
+	main(0, 0);
 
 	// call dtors
 	count = __fini_array_end - __fini_array_start;
@@ -314,102 +345,102 @@ void debug_save(const void* addr, unsigned int size, const char* name) {
 	debug_cmd(barto_cmd_save, (unsigned int)&resource, 0, 0);
 }
 
-FLOAT __addsf3( FLOAT a, FLOAT b) {
+__attribute__((used)) FLOAT __addsf3( FLOAT a, FLOAT b) {
 	return IEEESPAdd( a, b);
 }
 
-DOUBLE __adddf3( DOUBLE a, DOUBLE b) {
+__attribute__((used)) DOUBLE __adddf3( DOUBLE a, DOUBLE b) {
 	return IEEEDPAdd( a, b);
 }
 
-DOUBLE __divdf3( DOUBLE a, DOUBLE b) {
+__attribute__((used)) DOUBLE __divdf3( DOUBLE a, DOUBLE b) {
 	return IEEEDPDiv( a, b);
 }
 
-FLOAT __divsf3( FLOAT a, FLOAT b) {
+__attribute__((used)) FLOAT __divsf3( FLOAT a, FLOAT b) {
 	return IEEESPDiv( a, b);
 }
 
-int __eqsf2( FLOAT a, FLOAT b) {
+__attribute__((used)) int __eqsf2( FLOAT a, FLOAT b) {
 	return IEEESPCmp( a, b);
 }
 
-DOUBLE __extendsfdf2 (FLOAT a) {
+__attribute__((used)) DOUBLE __extendsfdf2 (FLOAT a) {
 	return IEEEDPFieee( a );
 }
 
-LONG __fixdfsi(DOUBLE value) {
+__attribute__((used)) LONG __fixdfsi(DOUBLE value) {
 	return IEEEDPFix(value);
 }
 
-LONG __fixsfsi(FLOAT value) {
+__attribute__((used)) LONG __fixsfsi(FLOAT value) {
 	return IEEESPFix(value);
 }
 
 
-DOUBLE __floatsidf (int i) {
+__attribute__((used)) DOUBLE __floatsidf (int i) {
 	return IEEEDPFlt((LONG) i);  
 }
 
-FLOAT __floatsisf(int i) {
+__attribute__((used)) FLOAT __floatsisf(int i) {
 	return IEEESPFlt((LONG) i); 
 }
 
-FLOAT __floatunsisf(unsigned int i) {	
+__attribute__((used)) FLOAT __floatunsisf(unsigned int i) {	
 	return IEEESPFlt((LONG) i); 
 }
 
-DOUBLE __muldf3( DOUBLE leftParm, DOUBLE rightParm ) {
+__attribute__((used)) DOUBLE __muldf3( DOUBLE leftParm, DOUBLE rightParm ) {
 	return IEEEDPMul( leftParm, rightParm);
 }
 
  //FLOAT IEEESPMul( FLOAT leftParm, FLOAT rightParm );
-FLOAT __mulsf3( FLOAT leftParm, FLOAT rightParm ) {
+__attribute__((used)) FLOAT __mulsf3( FLOAT leftParm, FLOAT rightParm ) {
 	return IEEESPMul( leftParm, rightParm);
 }
 
 
-int __gesf2( FLOAT a, FLOAT b) {
+__attribute__((used)) int __gesf2( FLOAT a, FLOAT b) {
 	return IEEESPCmp( a, b);
 }
 
-int __gtdf2( DOUBLE a, DOUBLE b) {
+__attribute__((used)) int __gtdf2( DOUBLE a, DOUBLE b) {
 	return IEEEDPCmp( a, b);
 }
 
-int __gtsf2( FLOAT a, FLOAT b) {
+__attribute__((used)) int __gtsf2( FLOAT a, FLOAT b) {
 	return IEEESPCmp( a, b);
 }
 
-int __lesf2( FLOAT a, FLOAT b) {
+__attribute__((used)) int __lesf2( FLOAT a, FLOAT b) {
 	return IEEESPCmp( a, b);
 }
 
-int __ltdf2( DOUBLE a, DOUBLE b) {
+__attribute__((used)) int __ltdf2( DOUBLE a, DOUBLE b) {
 	return IEEEDPCmp( a, b);
 }
 
-int __ltsf2( FLOAT a, FLOAT b) {
+__attribute__((used)) int __ltsf2( FLOAT a, FLOAT b) {
 	return IEEESPCmp( a, b);
 }
 
-int __nesf2( FLOAT a, FLOAT b) {
+__attribute__((used)) int __nesf2( FLOAT a, FLOAT b) {
 	return IEEESPCmp( a, b);
 }
 
-DOUBLE __subdf3 (DOUBLE a, DOUBLE b) {
+__attribute__((used)) DOUBLE __subdf3 (DOUBLE a, DOUBLE b) {
 	return IEEEDPSub( a, b);
 }
 
-FLOAT __subsf3 (float a, float b) {
+__attribute__((used)) FLOAT __subsf3 (float a, float b) {
 	return IEEESPSub( a, b);
 }
 
-FLOAT __truncdfsf2(DOUBLE a) {
+__attribute__((used)) FLOAT __truncdfsf2(DOUBLE a) {
 	return IEEEDPTieee( a);
 }
 
-unsigned int __fixunssfsi (float a) {
+__attribute__((used)) unsigned int __fixunssfsi (float a) {
 	return IEEESPFix(a);
 }
 

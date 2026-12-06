@@ -6,7 +6,7 @@
 #include "support/gcc8_c_support.h"
 #include "freeze.h"
 
-extern UWORD FrameCounter;
+extern volatile UWORD FrameCounter;
 
 extern struct zBufferData *zBuffer;  // In zbuffer.cpp
 extern struct onScreenPerson * allPeople;
@@ -69,6 +69,7 @@ BOOL freeze () {
 
 	newFreezer -> zBuffer = zBuffer;
 	zBuffer = NULL;
+	CstPictureChanged ();
 
 	newFreezer -> speech = speech;
 	initSpeech ();
@@ -131,6 +132,7 @@ void unfreeze () {
 
 	killZBuffer ();
 	zBuffer = frozenStuff->zBuffer;
+	CstPictureChanged ();
 
 	if (currentEvents) CstFreeVec(currentEvents);
 	currentEvents = frozenStuff -> currentEvents;

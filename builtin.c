@@ -24,6 +24,7 @@
 #include "utils.h"
 #include "variable.h"
 #include "zbuffer.h"
+#include "profile.h"
 
 extern BOOL allowAnyFilename;
 extern unsigned char brightnessLevel;
@@ -57,9 +58,6 @@ int varfadeOut = 0;
 int varfadeIn = 0;
 int numColorsAdapt = 0;
 int speechMode = 0;
-int targetColorR = 0;
-int targetColorG = 0;
-int targetColorB = 0;
 
 extern frozenStuffStruct * frozenStuff;
 
@@ -92,7 +90,11 @@ int paramNum[] = {-1, 0, 1, 1, -1, -1, 1, 4, 4, 1, 0, 0, 8, -1,		// SAY -> MOVEM
 	2, 5,										// setCharacterTransparency, setCharacterColourise
 	1,											// zoomCamera
 	1, 0, 0,									// playMovie, stopMovie, pauseMovie,
-	5, 1, 4, 1									// addZBufferLayer, printConsole, fadeOut, fadeIn
+	5, 1, 4, 1,									// addZBufferLayer, printConsole, fadeOut, fadeIn
+	6, 0, 5, 4, 1, -1, 1, 1,					// setCopperSplit, clearCopperSplits, fillArea, saveArea, restoreArea, removeZBufferLayer, freeCostume, setFadeMask
+	3, 1,										// setHitMargin, setFadeSpeed
+	1, 0, 0, 0,									// particlesLoad, particlesStart, particlesStop, particlesFree
+	1, 3, 0, 0									// fadeTableLoad, fadeTableStart, fadeTableRatio, fadeTableTicks
 };
 
 #pragma mark -
@@ -409,7 +411,7 @@ builtIn(addZBufferLayer)
 	trimStack (&fun -> stack);
 	if (! getValueType(&xpos, SVT_INT, &fun -> stack -> thisVar)) return BR_ERROR;
 	trimStack (&fun -> stack);
-	addZBufferLayer( xpos, ypos, width, height, yz);
+	setVariable (&fun -> reg, SVT_INT, addZBufferLayer( xpos, ypos, width, height, yz));
 	return BR_CONTINUE;
 }
 
@@ -418,6 +420,63 @@ builtIn(printConsole)
     UNUSEDALL
     char *newText = getTextFromAnyVar(&(fun->stack->thisVar));
     trimStack(&fun->stack);
+#ifdef PROFILE
+    if (newText[0] == 'P' && newText[1] == 'R' && newText[2] == 'O' && newText[3] == 'F' && newText[4] == ':') {
+        ProfCommand(newText + 5);
+        CstFreeVec(newText);
+        return BR_CONTINUE;
+    }
+#endif
+#ifdef LEAKTRACK
+    if (newText[0] == 'L' && newText[1] == 'E' && newText[2] == 'A' && newText[3] == 'K' && newText[4] == 'S' && !newText[5]) {
+        CstLeakDump();
+        CstFreeVec(newText);
+        return BR_CONTINUE;
+    }
+#endif
+#ifdef FADETEST
+    /* A test build (build-engine.ps1 -Define FADETEST): "FHOLD kind rho" shows a table fade at that ratio and holds it, "FREGS" logs the colour words (A12.3) */
+    if (newText[0] == 'F' && newText[1] == 'H' && newText[2] == 'O' && newText[3] == 'L' && newText[4] == 'D' && newText[5] == ' ') {
+        int kind = 0, rho = 0;
+        char *p = newText + 6;
+        while (*p >= '0' && *p <= '9') kind = kind * 10 + (*p++ - '0');
+        while (*p == ' ') p++;
+        while (*p >= '0' && *p <= '9') rho = rho * 10 + (*p++ - '0');
+        CstFadeTableHold (kind, rho);
+        CstFreeVec(newText);
+        return BR_CONTINUE;
+    }
+    if (newText[0] == 'F' && newText[1] == 'R' && newText[2] == 'E' && newText[3] == 'G' && newText[4] == 'S' && !newText[5]) {
+        CstFadeTableRegisters ();
+        CstFreeVec(newText);
+        return BR_CONTINUE;
+    }
+#endif
+#ifdef HITTEST
+    /* A test build (build-engine.ps1 -Define HITTEST): "MOUSE x y" puts the mouse there, as if it had moved (the harness cannot move it) */
+    if (newText[0] == 'M' && newText[1] == 'O' && newText[2] == 'U' && newText[3] == 'S' && newText[4] == 'E' && newText[5] == ' ') {
+        int mx = 0, my = 0;
+        char *p = newText + 6;
+        while (*p >= '0' && *p <= '9') mx = mx * 10 + (*p++ - '0');
+        while (*p == ' ') p++;
+        while (*p >= '0' && *p <= '9') my = my * 10 + (*p++ - '0');
+        input.mouseX = mx;
+        input.mouseY = my;
+        input.justMoved = TRUE;
+        CstFreeVec(newText);
+        return BR_CONTINUE;
+    }
+#endif
+    if (newText[0] == 'P' && newText[1] == 'L' && newText[2] == 'A' && newText[3] == 'N' && newText[4] == 'E' && newText[5] == '5' && !newText[6]) {
+        CstParticlesCount();      /* (A11) the set bits of plane 5 in the hole, both buffers: a particle effect leaves none */
+        CstFreeVec(newText);
+        return BR_CONTINUE;
+    }
+    if (newText[0] == 'B' && newText[1] == 'A' && newText[2] == 'N' && newText[3] == 'K' && newText[4] == 'S' && !newText[5]) {
+        CstLogBanks();
+        CstFreeVec(newText);
+        return BR_CONTINUE;
+    }
     KPrintF("%s\n", newText);
     CstFreeVec(newText);
     return BR_CONTINUE;
@@ -453,6 +512,8 @@ builtIn(pasteImage)
 	if (pp == NULL) return BR_CONTINUE;
 
 	pasteCursor (x, y, pp);
+	deleteAnim (pp);	/* the copy getAnimationFromVar made (and the bank use it counted) was never let go: about 50 bytes of chip RAM
+							   lost for every pasteImage, the frame counter's, the toolbar's, a box's corners, River's water */
 	//KPrintF("pasteimage: Finished\n");
 	return BR_CONTINUE;
 }
@@ -574,6 +635,7 @@ builtIn(substring)
 
     newString = CstAllocVec(endoffset - startoffset + 1, MEMF_ANY);
     if (!newString) {
+        CstFreeVec(wholeString);
         return BR_ERROR;
     }
 
@@ -582,6 +644,7 @@ builtIn(substring)
 
     makeTextVar(&fun->reg, newString);
     CstFreeVec(newString);
+    CstFreeVec(wholeString);	// the copy of the whole string was never freed (same in the original OpenSLUDGE)
     return BR_CONTINUE;
 }
 
@@ -1096,12 +1159,14 @@ builtIn(callEvent)
 
 
 BOOL reallyWantToQuit = FALSE;
+extern int weAreDoneSoQuit;
 
 builtIn(quitGame)
 {
 	//KPrintF("running quitGame\n");
 	UNUSEDALL
 	reallyWantToQuit = TRUE;
+	weAreDoneSoQuit = 1;	// the main loop of main_sludge.c ends on this flag
 	//quit_event.type=SDL_QUIT; Todo: Amigize
 	//SDL_PushEvent(&quit_event);
 	return BR_CONTINUE;
@@ -1595,6 +1660,7 @@ builtIn(addCharacter)
 	struct persona * p;
 	int x, y, objectNumber;
 
+	BOOL owned = fun -> stack -> thisVar.varType == SVT_ANIM;   // getCostumeFromVar makes a persona of an animation: the person's own
 	p = getCostumeFromVar (&(fun -> stack -> thisVar));
 	if (p == NULL) return BR_ERROR;
 
@@ -1605,7 +1671,7 @@ builtIn(addCharacter)
 	trimStack (&fun -> stack);
 	if (! getValueType(&objectNumber, SVT_OBJTYPE,&fun -> stack -> thisVar)) return BR_ERROR;
 	trimStack (&fun -> stack);
-	if (addPerson (x, y, objectNumber, p)) return BR_CONTINUE;
+	if (addPerson (x, y, objectNumber, p, owned)) return BR_CONTINUE;
 	return BR_ERROR;
 }
 
@@ -1755,12 +1821,13 @@ builtIn(setCostume)
 	//KPrintF("running setCostume\n");
 	UNUSEDALL
 	int obj;
+	BOOL owned = fun -> stack -> thisVar.varType == SVT_ANIM;
 	struct persona * pp = getCostumeFromVar(&(fun -> stack -> thisVar));
 	if (pp == NULL) return BR_ERROR;
 	trimStack (&fun -> stack);
 	if (! getValueType(&obj, SVT_OBJTYPE,&fun -> stack -> thisVar)) return BR_ERROR;
 	trimStack (&fun -> stack);
-	animatePersonUsingPersona(obj, pp);
+	animatePersonUsingPersona(obj, pp, owned);
 	return BR_CONTINUE;
 }
 
@@ -2799,32 +2866,228 @@ builtIn(doBackgroundEffect)
 	return BR_CONTINUE;
 }
 
-builtIn(fadeOut)
+/* To take the integer parameters of a built-in off the stack: the first parameter ends up in values[0]. */
+static BOOL popIntegers (struct loadedFunction * fun, int count, int * values)
 {
-    UNUSEDALL
-    if (! getValueType(&targetColorB, SVT_INT, &fun -> stack -> thisVar)) return BR_ERROR;
-    trimStack (&fun -> stack);
-    if (! getValueType(&targetColorG, SVT_INT, &fun -> stack -> thisVar)) return BR_ERROR;
-	trimStack (&fun -> stack);
-    if (! getValueType(&targetColorR, SVT_INT, &fun -> stack -> thisVar)) return BR_ERROR;
-	trimStack (&fun -> stack);
-    if (! getValueType(&numColorsAdapt, SVT_INT, &fun -> stack -> thisVar)) return BR_ERROR;
-	trimStack (&fun -> stack);
-
-    varfadeOut = 1;
-
-    return BR_CONTINUE;
+	for (int i = count - 1; i >= 0; i--) {
+		if (! getValueType (&values[i], SVT_INT, &fun -> stack -> thisVar)) return FALSE;
+		trimStack (&fun -> stack);
+	}
+	return TRUE;
 }
 
+//fadeOut( count, r, g, b ): the first `count` colour registers fade to the colour, each channel 0 to 15
+builtIn(fadeOut)
+{
+	UNUSEDALL
+	int v[4];
+	if (! popIntegers (fun, 4, v)) return BR_ERROR;
+	CstStartFadeOut (v[0], v[1], v[2], v[3]);
+	return BR_CONTINUE;
+}
+
+//fadeIn( count ): the first `count` colour registers fade to the palette
 builtIn(fadeIn)
 {
-    UNUSEDALL
-    if (! getValueType(&numColorsAdapt, SVT_INT, &fun -> stack -> thisVar)) return BR_ERROR;
-    trimStack (&fun -> stack);
+	UNUSEDALL
+	int v[1];
+	if (! popIntegers (fun, 1, v)) return BR_ERROR;
+	CstStartFadeIn (v[0]);
+	return BR_CONTINUE;
+}
 
-    varfadeIn = 1;
+//setFadeMask( mask ): the colour registers 16 to 30 (bit n is register 16 + n) that fade with every fadeOut and fadeIn besides the first `count`
+builtIn(setFadeMask)
+{
+	UNUSEDALL
+	int v[1];
+	if (! popIntegers (fun, 1, v)) return BR_ERROR;
+	CstSetFadeMask (v[0]);
+	return BR_CONTINUE;
+}
 
-    return BR_CONTINUE;
+//setCopperSplit( y1, y2, register, r, g, b ): lines y1 to y2 - 1 of the picture show the colour register in another colour
+builtIn(setCopperSplit)
+{
+	UNUSEDALL
+	int v[6];
+	if (! popIntegers (fun, 6, v)) return BR_ERROR;
+	BOOL done = CstSetCopperSplit (v[0], v[1], v[2], v[3], v[4], v[5]);
+	if (! done) KPrintF ("setCopperSplit: Not on the picture, bad register or too many splits");
+	setVariable (&fun -> reg, SVT_INT, done ? 1 : 0);
+	return BR_CONTINUE;
+}
+
+//clearCopperSplits(): every colour register has its own colour on every line again
+builtIn(clearCopperSplits)
+{
+	UNUSEDALL
+	CstClearCopperSplits ();
+	return BR_CONTINUE;
+}
+
+//fillArea( x1, y1, x2, y2, colour ): colour register 0 to 31 into the backdrop, up to but not including x2 and y2
+builtIn(fillArea)
+{
+	UNUSEDALL
+	int v[5];
+	if (! popIntegers (fun, 5, v)) return BR_ERROR;
+	setVariable (&fun -> reg, SVT_INT, CstFillArea (v[0], v[1], v[2], v[3], v[4]) ? 1 : 0);
+	return BR_CONTINUE;
+}
+
+//saveArea( x1, y1, x2, y2 ): keep the backdrop under the area (whole words of 16 pixels); returns the number for restoreArea, or 0
+builtIn(saveArea)
+{
+	UNUSEDALL
+	int v[4];
+	if (! popIntegers (fun, 4, v)) return BR_ERROR;
+	setVariable (&fun -> reg, SVT_INT, CstSaveArea (v[0], v[1], v[2], v[3]));
+	return BR_CONTINUE;
+}
+
+//restoreArea( number ): put what saveArea kept back into the backdrop
+builtIn(restoreArea)
+{
+	UNUSEDALL
+	int v[1];
+	if (! popIntegers (fun, 1, v)) return BR_ERROR;
+	setVariable (&fun -> reg, SVT_INT, CstRestoreArea (v[0]) ? 1 : 0);
+	return BR_CONTINUE;
+}
+
+//removeZBufferLayer( [number] ): take a layer of addZBufferLayer off again; without a number, the newest
+builtIn(removeZBufferLayer)
+{
+	UNUSEDALL
+	int v[1] = {0};
+	if (numParams > 1) {
+		KPrintF ("removeZBufferLayer: Too many parameters");
+		return BR_ERROR;
+	}
+	if (numParams == 1 && ! popIntegers (fun, 1, v)) return BR_ERROR;
+	setVariable (&fun -> reg, SVT_INT, removeZBufferLayer (v[0]) ? 1 : 0);
+	return BR_CONTINUE;
+}
+
+//freeCostume( costume ): give back the animations and sprite banks of a costume that nothing uses any more: no person shows it (it was
+//removed) and no variable is used again (the game drops its own copies). The engine does not count the variables that hold a costume,
+//so a costume still in use is freed memory: A5 found that out with removeCharacter. Returns 1 when a costume was freed.
+builtIn(freeCostume)
+{
+	UNUSEDALL
+	BOOL freed = FALSE;
+	if (fun -> stack -> thisVar.varType == SVT_COSTUME) {
+		freeCostumePersona (fun -> stack -> thisVar.varData.costumeHandler);
+		fun -> stack -> thisVar.varData.costumeHandler = NULL;
+		freed = TRUE;
+	}
+	trimStack (&fun -> stack);
+	setVariable (&fun -> reg, SVT_INT, freed ? 1 : 0);
+	return BR_CONTINUE;
+}
+
+//setHitMargin( object, x, y ): the mouse counts as over a person of the object when it is within x pixels left or right and y pixels above
+//or below the frame of its picture, as if the frame were that much bigger on every side. It makes a small picture that changes all the
+//time easy to click (the wisps). It holds for the persons made later too. 0, 0 (a negative number is 0) takes it away.
+builtIn(setHitMargin)
+{
+	UNUSEDALL
+	int v[2];
+	int objNum;
+	if (! popIntegers (fun, 2, v)) return BR_ERROR;
+	if (! getValueType (&objNum, SVT_OBJTYPE, &fun -> stack -> thisVar)) return BR_ERROR;
+	trimStack (&fun -> stack);
+	setObjectHitMargin (objNum, v[0], v[1]);
+	return BR_CONTINUE;
+}
+
+//setFadeSpeed( levels ): the fades started from now on move each colour channel up to `levels` levels a pass (1 to 15, 1 is the
+//default: a fade of 15 passes). A flash is at its colour in one pass with 15.
+builtIn(setFadeSpeed)
+{
+	UNUSEDALL
+	int v[1];
+	if (! popIntegers (fun, 1, v)) return BR_ERROR;
+	CstSetFadeSpeed (v[0]);
+	return BR_CONTINUE;
+}
+
+//particlesLoad( file ): reads a baked particle effect (tools/amiga/explode.py: the Graves' explosion); TRUE if it was read. One effect
+//at a time: a new load frees the old one. The file names its window of lines, the Copper's registers there and its sprites (A11).
+builtIn(particlesLoad)
+{
+	UNUSEDALL
+	int fileNumber;
+	if (! getValueType(&fileNumber, SVT_FILE, &fun -> stack -> thisVar)) return BR_ERROR;
+	trimStack (&fun -> stack);
+	setVariable (&fun -> reg, SVT_INT, CstParticlesLoad (fileNumber));
+	return BR_CONTINUE;
+}
+
+//particlesStart(): plays the loaded effect from its first frame, tied to time; FALSE if none is loaded or a person has one of its sprites
+builtIn(particlesStart)
+{
+	UNUSEDALL
+	setVariable (&fun -> reg, SVT_INT, CstParticlesStart ());
+	return BR_CONTINUE;
+}
+
+//particlesStop(): ends a running effect at once: its pixels, sprites and Copper block are gone from the next frame on
+builtIn(particlesStop)
+{
+	UNUSEDALL
+	CstParticlesStop ();
+	return BR_CONTINUE;
+}
+
+//particlesFree(): stops the effect and gives its memory back (the chip RAM at the end of the frame)
+builtIn(particlesFree)
+{
+	UNUSEDALL
+	CstParticlesFree ();
+	return BR_CONTINUE;
+}
+
+//fadeTableLoad( file ): reads the fade table file (tools/amiga/fadetables.py: the original's fades as whole EGA palettes); TRUE if it was read.
+//A new load replaces the old table. A12.
+builtIn(fadeTableLoad)
+{
+	UNUSEDALL
+	int fileNumber;
+	if (! getValueType(&fileNumber, SVT_FILE, &fun -> stack -> thisVar)) return BR_ERROR;
+	trimStack (&fun -> stack);
+	setVariable (&fun -> reg, SVT_INT, CstFadeTableLoad (fileNumber));
+	return BR_CONTINUE;
+}
+
+//fadeTableStart( kind, frames, out ): the table's ratio moves to 1 (out: TRUE) or to 0 from where it is, 1 / frames of the way every frame
+//(a fade from part way is shorter); 0 frames takes it there at once. The registers 0 to 15 and the fade mask's show the table's colours at the ratio.
+//Takes over from a fade by passes (fadeOut, fadeIn) and ends one that is running.
+builtIn(fadeTableStart)
+{
+	UNUSEDALL
+	int v[3];
+	if (! popIntegers (fun, 3, v)) return BR_ERROR;
+	CstFadeTableStart (v[0], v[1], v[2]);
+	return BR_CONTINUE;
+}
+
+//fadeTableRatio(): the table's ratio now, 0 (clear) to 4096 (faded out)
+builtIn(fadeTableRatio)
+{
+	UNUSEDALL
+	setVariable (&fun -> reg, SVT_INT, CstFadeTableRatio ());
+	return BR_CONTINUE;
+}
+
+//fadeTableTicks(): the frames since the last fadeTableStart (counted by the frame interrupt, so a script can wait out the time of a fade
+//with passes that take longer than a frame)
+builtIn(fadeTableTicks)
+{
+	UNUSEDALL
+	setVariable (&fun -> reg, SVT_INT, CstFadeTableTicks ());
+	return BR_CONTINUE;
 }
 
 #define FUNC(special,name)		{builtIn_ ## name},
@@ -3001,6 +3264,24 @@ FUNC (TRUE, addZBufferLayer)
 FUNC (TRUE, printConsole)
 FUNC (TRUE, fadeOut)
 FUNC (TRUE, fadeIn)
+FUNC (TRUE, setCopperSplit)
+FUNC (TRUE, clearCopperSplits)
+FUNC (TRUE, fillArea)
+FUNC (TRUE, saveArea)
+FUNC (TRUE, restoreArea)
+FUNC (TRUE, removeZBufferLayer)
+FUNC (TRUE, freeCostume)
+FUNC (TRUE, setFadeMask)
+FUNC (TRUE, setHitMargin)
+FUNC (TRUE, setFadeSpeed)
+FUNC (TRUE, particlesLoad)
+FUNC (TRUE, particlesStart)
+FUNC (TRUE, particlesStop)
+FUNC (TRUE, particlesFree)
+FUNC (TRUE, fadeTableLoad)
+FUNC (TRUE, fadeTableStart)
+FUNC (TRUE, fadeTableRatio)
+FUNC (TRUE, fadeTableTicks)
 };
 #undef FUNC
 
@@ -3026,7 +3307,14 @@ enum builtReturn callBuiltIn (int whichFunc, int numParams, struct loadedFunctio
 		if (builtInFunctionArray[whichFunc].func)
 		{
 			//fprintf (stderr, "Calling %i: %s\n", whichFunc, builtInFunctionNames[whichFunc]);			return builtInFunctionArray[whichFunc].func (numParams, fun);
+#ifdef PROFILE
+			ULONG profStart = ProfBuiltinBegin ();
+			enum builtReturn profResult = builtInFunctionArray[whichFunc].func (numParams, fun);
+			ProfBuiltinEnd (whichFunc, profStart);
+			return profResult;
+#else
 			return builtInFunctionArray[whichFunc].func (numParams, fun);
+#endif
 		}
 	}
 

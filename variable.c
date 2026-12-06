@@ -227,7 +227,10 @@ BOOL getValueType (int *toHere, enum variableType vT, const struct variable *v) 
 }
 
 BOOL loadStringToVar (struct variable *thisVar, int value) {
-	makeTextVar (thisVar, getNumberedString (value));
+	char * text = getNumberedString (value);
+	if (! text) return FALSE;
+	makeTextVar (thisVar, text);
+	CstFreeVec (text);		// makeTextVar keeps a copy: this one was never freed, a block for every string literal a script ran (same in the original OpenSLUDGE)
 	return (BOOL) (thisVar->varData.theString != NULL);
 }
 
@@ -489,12 +492,12 @@ char * getTextFromAnyVar (const struct variable *from) {
 
 		case SVT_INT:
 		{
-			char * buff = CstAllocVec(10, MEMF_ANY);
+			char * buff = CstAllocVec(12, MEMF_ANY);	// "-2147483648" and its end byte
 			if (! buff) {
 				KPrintF("getTextFromAnyVar: Cannot allocate Memory");
 				return NULL;
 			}
-			sprintf (buff, "%i", from->varData.intValue);
+			sprintf (buff, "%d", from->varData.intValue);	// the engine's own sprintf knows %d, %s and %c only
 			return buff;
 		}
 

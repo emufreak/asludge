@@ -12,6 +12,7 @@ struct spriteBank {
 
 struct loadedSpriteBank {
 	int ID, timesUsed;
+	BOOL scaled;		// the sprites have copies at other sizes (custom_scale.c)
 	struct spriteBank bank;
 	struct loadedSpriteBank * next;
 };
@@ -19,6 +20,7 @@ struct loadedSpriteBank {
 extern struct loadedSpriteBank * allLoadedBanks;
 struct loadedSpriteBank * loadBankForAnim (int ID);
 BOOL loadSpriteBank (int fileNum, struct spriteBank *loadhere);
+void CstLogBanks (void);
 
 
 #endif

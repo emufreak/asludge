@@ -15,9 +15,10 @@
 #include <proto/mathieeesingtrans.h>
 #include <libraries/mathieeesp.h>
 #include "main_sludge.h"
-//#define EMULATOR
+#define EMULATOR
 
-UWORD FrameCounter = 0;
+volatile UWORD FrameCounter = 0;   // counted by the vertical-blank interrupt server (interruptHandler) and waited on in main_sludge: must be volatile, or -O1 turns the wait into an endless loop
+volatile ULONG VblankTicks = 0;    // every tick of that interrupt since the start, never reset (FrameCounter is): CstCountFrame measures the frames per second against it
 //config
 
 struct ExecBase *SysBase;
@@ -222,8 +223,11 @@ static const UWORD dummyCopper[] = {
     0xFFFE   /* horizontal=254 → impossible combination → halt */
 };
 
+// The frame interrupt holds the counters and nothing else: the game loop waits for it, and every instruction here delays the start
+// of the next pass. Work that has to follow the end of the frame goes in the game loop after its wait for line 300 (main_sludge.c).
 void interruptHandler() {
 	FrameCounter++;
+	VblankTicks++;
     // KPrintF("VB Interrupt started\n");
 	__asm  volatile ("move.l #0,%d0");
 
@@ -321,6 +325,7 @@ int main(int argc, char *argv[]) {
 	KPrintF("Starting main_sludge\n");
 
 	main_sludge(argc, argv);
+	KPrintF("main_sludge ended");   /* the game loop ends when quitGame () is called */
 
 
 
