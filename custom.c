@@ -1338,22 +1338,29 @@ static LONG CstShakeI0, CstShakeDur, CstShakeFall; /* 1/256 px, frames, frames *
 static int CstShakeWorstDx = 0, CstShakeWorstDy = 0;
 static ULONG CstShakePasses = 0;
 static ULONG CstShakeWriteCc = 0, CstShakeBuildCc = 0;   /* the most colour clocks a pass's offset writes and the blocks' build took */
+static ULONG CstShakeBackReads = 0;     /* timings whose end read the beam before their start (left out of the most) */
 
-/* The beam's place in colour clocks (227 a line, 0.28 us each), to time the shake's work for its log. */
+/* The time in colour clocks (227 a line, 0.28 us each), to time the shake's work for its log: the frames (VblankTicks) and the beam's
+   place in the frame. A timing that ends before it starts is counted, not taken for a frame less a little (with the beam alone the
+   writes at line 302 came out as 20,018 us at the real speed, in every shake: now the log tells such a read from a real stall). */
 static ULONG CstShakeBeam() {
+  ULONG ticks = VblankTicks;
   ULONG vh = *(volatile ULONG *) 0xdff004;
-  return ((vh >> 8) & 0x1ff) * 227 + (vh & 0xff);
+  return ticks * (313 * 227) + ((vh >> 8) & 0x1ff) * 227 + (vh & 0xff);
 }
 
 static void CstShakeTime( ULONG start, ULONG *most) {
-  ULONG now = CstShakeBeam();
-  if( now < start) now += 313 * 227;
-  if( now - start > *most) *most = now - start;
+  LONG took = (LONG) (CstShakeBeam() - start);
+  if( took < 0) {
+    CstShakeBackReads++;
+    return;
+  }
+  if( (ULONG) took > *most) *most = took;
 }
 
 static void CstShakeLogCost() {
-  KPrintF("SHAKE: the offsets' writes at line 302 took at most %ld us a pass, a block's build %ld us", (long) (CstShakeWriteCc * 282 / 1000),
-          (long) (CstShakeBuildCc * 282 / 1000));
+  KPrintF("SHAKE: the offsets' writes at line 302 took at most %ld us a pass, a block's build %ld us; %ld read back",
+          (long) (CstShakeWriteCc * 282 / 1000), (long) (CstShakeBuildCc * 282 / 1000), (long) CstShakeBackReads);
 }
 
 static int CstShakeIndexOf( ULONG *buffer) {
@@ -1487,7 +1494,7 @@ BOOL CstCameraShake( int intensity, int duration, int falloff) {
 #endif
   CstShakePasses = 0;
   CstShakeWorstDx = CstShakeWorstDy = 0;
-  CstShakeWriteCc = CstShakeBuildCc = 0;
+  CstShakeWriteCc = CstShakeBuildCc = CstShakeBackReads = 0;
   if( !CstShakeTailJump) {
     for(int b=0; b<2; b++) CstShakeBuildBlock( b);     /* (no block is in the list: the Copper reads neither) */
   }
