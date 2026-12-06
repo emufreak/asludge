@@ -1339,14 +1339,19 @@ static int CstShakeWorstDx = 0, CstShakeWorstDy = 0;
 static ULONG CstShakePasses = 0;
 static ULONG CstShakeWriteCc = 0, CstShakeBuildCc = 0;   /* the most colour clocks a pass's offset writes and the blocks' build took */
 static ULONG CstShakeBackReads = 0;     /* timings whose end read the beam before their start (left out of the most) */
+static LONG CstShakeLine0 = 999, CstShakeLine1 = -1;     /* the first and the last line a pass's offset writes started on */
 
 /* The time in colour clocks (227 a line, 0.28 us each), to time the shake's work for its log: the frames (VblankTicks) and the beam's
-   place in the frame. A timing that ends before it starts is counted, not taken for a frame less a little (with the beam alone the
-   writes at line 302 came out as 20,018 us at the real speed, in every shake: now the log tells such a read from a real stall). */
+   place counted from line 301, where the Copper's interrupt counts the frame (main.c, INTB_COPER), so that the two go up together.
+   A timing that ends before it starts is counted, not taken for a frame less a little. (With the beam alone the writes came out as
+   20,018 us at the real speed in every shake; with the beam from line 0 a write that started at line 300, before the interrupt, got
+   a frame too many.) */
 static ULONG CstShakeBeam() {
   ULONG ticks = VblankTicks;
   ULONG vh = *(volatile ULONG *) 0xdff004;
-  return ticks * (313 * 227) + ((vh >> 8) & 0x1ff) * 227 + (vh & 0xff);
+  LONG at = (LONG) (((vh >> 8) & 0x1ff) * 227 + (vh & 0xff)) - 301 * 227;
+  if( at < 0) at += 313 * 227;
+  return ticks * (313 * 227) + (ULONG) at;
 }
 
 static void CstShakeTime( ULONG start, ULONG *most) {
@@ -1359,8 +1364,9 @@ static void CstShakeTime( ULONG start, ULONG *most) {
 }
 
 static void CstShakeLogCost() {
-  KPrintF("SHAKE: the offsets' writes at line 302 took at most %ld us a pass, a block's build %ld us; %ld read back",
-          (long) (CstShakeWriteCc * 282 / 1000), (long) (CstShakeBuildCc * 282 / 1000), (long) CstShakeBackReads);
+  KPrintF("SHAKE: offsets written from line %ld to %ld, at most %ld us a pass; a block's build %ld us; %ld read back",
+          (long) CstShakeLine0, (long) CstShakeLine1, (long) (CstShakeWriteCc * 282 / 1000), (long) (CstShakeBuildCc * 282 / 1000),
+          (long) CstShakeBackReads);
 }
 
 static int CstShakeIndexOf( ULONG *buffer) {
@@ -1455,6 +1461,9 @@ static void CstShakeWrite( int b, int dx, int dy) {
 static void CstShakeApply() {
   if( !CstShakeTailJump) return;
   ULONG start = CstShakeBeam();
+  LONG line = (LONG) ((*(volatile ULONG *) 0xdff004 >> 8) & 0x1ff);
+  if( line < CstShakeLine0) CstShakeLine0 = line;
+  if( line > CstShakeLine1) CstShakeLine1 = line;
   int b = CstShakeIndexOf( CstDrawBuffer);
   CstShakeWrite( b, CstShakeBuffers[b].dx, CstShakeBuffers[b].dy);
   CstShakeTime( start, &CstShakeWriteCc);
@@ -1495,6 +1504,8 @@ BOOL CstCameraShake( int intensity, int duration, int falloff) {
   CstShakePasses = 0;
   CstShakeWorstDx = CstShakeWorstDy = 0;
   CstShakeWriteCc = CstShakeBuildCc = CstShakeBackReads = 0;
+  CstShakeLine0 = 999;
+  CstShakeLine1 = -1;
   if( !CstShakeTailJump) {
     for(int b=0; b<2; b++) CstShakeBuildBlock( b);     /* (no block is in the list: the Copper reads neither) */
   }
