@@ -3245,6 +3245,18 @@ BOOL CstReserveBackdrop(int width, int height) {
   }
   KPrintF("CstReserveBackdrop: ViewBuffer reserved");
 
+  /* (A13) Both buffers cleared, borders included: the list shows the view buffer from now on, before the first room is drawn into
+     it, and the room's fade-in darkens registers 0-15 only, so what the chip RAM held there showed through in 16-31 (stripes on the
+     black before the Fork's fade-in, a4 fork-explore; the 42-byte rows had moved the buffers onto memory that was not zero). */
+  for(int b=0;b<2;b++)
+  {
+    cursor = b ? CstViewBuffer : CstDrawBuffer;
+    for(int i=0;i<(CstBackdropSize+width*2)/4;i++)
+    {
+      *cursor++ = 0;
+    }
+  }
+
   CstDrawBuffer = (ULONG *) ((UBYTE *) CstDrawBuffer + width); //a row of border before the picture (CstFreeBuffer frees from there)
   CstForgetSignatures();
   CstViewBuffer = (ULONG *) ((UBYTE *) CstViewBuffer + width);
