@@ -187,12 +187,11 @@ int main_sludge(int argc, char *argv[])
 			test[0] = AvailMem(MEMF_LARGEST);
 			KPrintF("Largest Mem Block available: %ld\n", test[0]);
 		} */
-		/* Any line from 300 to the end of the frame will do. The interrupt is on line 301, and what the system does in it and behind it
-		   can bring the CPU back after that line: a window of lines 300 and 301 alone made the loop wait a whole frame then. */
-		while(vpos<(300<<8)) {
+		while(vpos<(300<<8) || vpos>(301<<8)) {
 			vpos=*(volatile ULONG*)0xDFF004;
 			vpos&=0x1ff00;
 		}
+		CstFadeTableTick ();	// (A12) a table fade's colour words for the next frame, while the Copper is done with its list (custom.c)
 		CstApplySplits ();   // the Copper splits that changed in this pass are written now, with the Copper done with its list (custom.c)
 
 		PROF_LEAVE ();

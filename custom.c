@@ -213,13 +213,13 @@ void CstFadeIn() {
    the word of each register's colour at it. Nothing about a room or a colour is in the engine: the file names the colours (the words
    the colours have at rho 0) and a register is the colour whose word its palette entry has.
      - rho moves by 1 / frames of the whole way every frame, from where it is (a fade from part way is shorter, as the original's). It comes from
-       VblankTicks, so a pass that takes longer than a frame does not stretch the fade; the colour words are written by an interrupt,
-       once a frame, so a blend that lasts one frame is not skipped by a slow pass.
+       VblankTicks, so a pass that takes longer than a frame does not stretch the fade. The colour words are written once a pass, so a
+       pass of several frames skips the blends of the frames in between.
      - The registers it moves are 0 to 15 and those of the fade mask (E14), which the fades by passes take too. A register whose
        palette word is none of the colours keeps its word.
-     - The interrupt is the vertical blank's (raster line 0). The Copper takes the colours in the first lines of a frame, above the
-       picture, so a word written then shows without a tear, in this frame or the next. It is not the frame interrupt of line 301,
-       which the game loop waits for: the work here takes 4 to 7 raster lines (main.c).
+     - The game loop writes them right after its wait for the end of the frame (main_sludge.c, line 300 or 301), when the Copper is done
+       with its list: a word written then shows in the next frame's first lines, without a tear. Not in an interrupt: the frame interrupt
+       holds counters only (the work here takes 4 to 7 raster lines; called from it, it halved the frame rate).
      - A fade by passes, started while a table fade holds the registers, takes over where they are. */
 
 #define CSTFT_UNITS 4096
@@ -238,11 +238,11 @@ static volatile UWORD CstFtRho = 0;                     /* the ratio now, 0 to 4
 static UWORD CstFtRho0 = 0, CstFtTarget = 0, CstFtLength = 0, CstFtKind = 0;
 static ULONG CstFtStart = 0;                            /* VblankTicks of the start */
 static volatile BOOL CstFtRunning = FALSE;             /* rho is moving */
-static volatile BOOL CstFtBusy = FALSE;                /* the game is changing the state: the interrupt leaves this frame alone */
+static volatile BOOL CstFtBusy = FALSE;                /* the game is changing the state: the tick leaves this pass alone (it runs in the game loop now, so it never finds it set) */
 static BOOL CstFtOwns = FALSE;                         /* a table fade holds the registers (rho above 0, or moving) */
-static volatile BOOL CstFtFinished = FALSE;            /* the interrupt reached the target: the log line is the next pass's */
+static volatile BOOL CstFtFinished = FALSE;            /* the tick reached the target: the log line is the next pass's */
 static ULONG CstFtTook = 0;
-static ULONG CstFtWrites = 0, CstFtSkipped = 0;        /* the frames the interrupt wrote the colours in, and those it left alone (the game was changing the state) */
+static ULONG CstFtWrites = 0, CstFtSkipped = 0;        /* the passes the tick wrote the colours in, and those it left alone (the game was changing the state) */
 
 static void CstFtFree() {
   CstFtBusy = TRUE;
@@ -350,7 +350,7 @@ static void CstFtRelease() {
 }
 
 #ifdef FADETEST
-/* A test build: what the interrupt's table work costs, in colour clocks (0.28 microseconds; a raster line is 227), from the beam's position (VPOSR/VHPOSR). */
+/* A test build: what the tick's table work costs, in colour clocks (0.28 microseconds; a raster line is 227), from the beam's position (VPOSR/VHPOSR). */
 static ULONG CstFtTickSum = 0, CstFtTickMax = 0, CstFtTickCount = 0;
 static ULONG CstFtBeam() {
   ULONG v = *(volatile ULONG *) 0xDFF004;          /* VPOSR, VHPOSR */
@@ -358,9 +358,8 @@ static ULONG CstFtBeam() {
 }
 #endif
 
-/* Called by the vertical-blank interrupt (main.c), once a frame. noinline: its saved registers must not end up in the interrupt server,
-   whose last instruction has to leave the Z flag set. */
-__attribute__((noinline)) void CstFadeTableTick() {
+/* Called by the game loop once a pass, right after its wait for the end of the frame (main_sludge.c). */
+void CstFadeTableTick() {
   if( !CstFtRunning) return;
   if( CstFtBusy) {
     CstFtSkipped++;
@@ -453,13 +452,13 @@ int CstFadeTableTicks() {
   return ticks > 0x7fffffffUL ? 0x7fffffff : (int) ticks;
 }
 
-/* Called by the game loop once a pass: the line of a fade that has ended (the interrupt can't log). */
+/* Called by the game loop once a pass: the line of a fade that has ended. */
 void CstFadeTableLog() {
   if( CstFtFinished) {
     CstFtFinished = FALSE;
     KPrintF("FADET: reached rho %ld after %ld frames, the colours written in %ld, left alone in %ld", (long) CstFtRho, (long) CstFtTook, (long) CstFtWrites, (long) CstFtSkipped);
 #ifdef FADETEST
-    KPrintF("FADET: the interrupt's work took %ld colour clocks on average and %ld at most, in %ld frames (a line is 227)", (long) (CstFtTickCount ? CstFtTickSum / CstFtTickCount : 0), (long) CstFtTickMax, (long) CstFtTickCount);
+    KPrintF("FADET: the tick's work took %ld colour clocks on average and %ld at most, in %ld frames (a line is 227)", (long) (CstFtTickCount ? CstFtTickSum / CstFtTickCount : 0), (long) CstFtTickMax, (long) CstFtTickCount);
     CstFtTickSum = CstFtTickMax = CstFtTickCount = 0;
 #endif
   }
@@ -486,7 +485,7 @@ void CstFadeTableHold( int kind, int rho) {
 }
 
 void CstFadeTableRegisters() {
-  CstFtBusy = TRUE;     /* (the interrupt leaves the frame alone: the ratio and the words are of one frame) */
+  CstFtBusy = TRUE;     /* (the tick leaves the pass alone: the ratio and the words are of one frame) */
   KPrintF("FREGS: rho %ld, ticks %ld, running %ld, owns %ld, faded %ld", (long) CstFtRho, (long) CstFadeTableTicks(), (long) CstFtRunning, (long) CstFtOwns, (long) CstFadedRegisters);
   for(int half=0; half<2; half++) {
     long w[16];
@@ -1246,7 +1245,7 @@ void CstRefreshSplits() {
   }
 }
 
-/* Called by the game loop right after it has waited for the end of the frame, at raster line 300 or later. The Copper raises its
+/* Called by the game loop right after it has waited for the end of the frame, at raster line 300 or 301. The Copper raises its
    interrupt at line 301 (the last instruction but one of the list) and then stops at the end of the list until the next frame
    starts, so from line 302 on nothing reads the tail and it can be written as a whole: 20 or 30 longs, a few microseconds, with
    the next frame's first instructions (the sprites, the colours) some lines away. */

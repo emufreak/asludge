@@ -17,8 +17,6 @@
 #include "main_sludge.h"
 #define EMULATOR
 
-void CstFadeTableTick();   // custom.c (A12): not "custom.h", which the NDK's hardware/custom.h shadows here
-
 volatile UWORD FrameCounter = 0;   // counted by the vertical-blank interrupt server (interruptHandler) and waited on in main_sludge: must be volatile, or -O1 turns the wait into an endless loop
 volatile ULONG VblankTicks = 0;    // every tick of that interrupt since the start, never reset (FrameCounter is): CstCountFrame measures the frames per second against it
 //config
@@ -225,6 +223,8 @@ static const UWORD dummyCopper[] = {
     0xFFFE   /* horizontal=254 → impossible combination → halt */
 };
 
+// The frame interrupt holds the counters and nothing else: the game loop waits for it, and every instruction here delays the start
+// of the next pass. Work that has to follow the end of the frame goes in the game loop after its wait for line 300 (main_sludge.c).
 void interruptHandler() {
 	FrameCounter++;
 	VblankTicks++;
@@ -233,17 +233,7 @@ void interruptHandler() {
 
 }
 
-// (A12) A table fade's colour words are written at the vertical blank, by an interrupt server of their own. Keep the frame interrupt
-// above short: the game loop waits for it, and what it does delays the start of the next pass. The fade work was called from it at first
-// (4 to 7 raster lines in a fade, and a few instructions more in every frame), the loop's wait for lines 300 and 301 missed its window in
-// most passes, and the game ran at 25 frames a second.
-static ULONG fadeInterruptHandler() {
-	CstFadeTableTick();
-	return 0;			// Z set: the servers behind this one run too
-}
-
 struct Interrupt *vbInt;
-static struct Interrupt *fadeInt;
 
 int main(int argc, char *argv[]) {
 
@@ -332,24 +322,10 @@ int main(int argc, char *argv[]) {
 
 	AddIntServer( INTB_COPER, vbInt);
 
-	if (fadeInt = AllocMem(sizeof(struct Interrupt), MEMF_PUBLIC|MEMF_CLEAR))
-	{
-		fadeInt->is_Node.ln_Type = NT_INTERRUPT;
-		fadeInt->is_Node.ln_Pri = -60;
-		fadeInt->is_Node.ln_Name = "VertB-Asludge-fade";
-		fadeInt->is_Code = (void (*)()) fadeInterruptHandler;
-		AddIntServer( INTB_VERTB, fadeInt);
-	}
-
 	KPrintF("Starting main_sludge\n");
 
 	main_sludge(argc, argv);
 	KPrintF("main_sludge ended");   /* the game loop ends when quitGame () is called */
-
-	if (fadeInt) {		// the vertical blank goes on after the program has gone
-		RemIntServer( INTB_VERTB, fadeInt);
-		FreeMem( fadeInt, sizeof(struct Interrupt));
-	}
 
 
 

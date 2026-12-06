@@ -77,7 +77,7 @@ BOOL CstFadeTableLoad( int fileNumber);   /* A12: fadeTableLoad, fadeTableStart,
 void CstFadeTableStart( int kind, int frames, int out);
 int CstFadeTableRatio();
 int CstFadeTableTicks();
-void CstFadeTableTick();        /* the vertical-blank interrupt's part (main.c) */
+void CstFadeTableTick();        /* once a pass, after the game loop's wait for the end of the frame (main_sludge.c) */
 void CstFadeTableLog();         /* once a pass: the line of a fade that has ended */
 void CstFadeTableHold( int kind, int rho);      /* FADETEST builds: printConsole ("FHOLD kind rho") */
 void CstFadeTableRegisters();   /* FADETEST builds: printConsole ("FREGS") */
