@@ -94,7 +94,8 @@ int paramNum[] = {-1, 0, 1, 1, -1, -1, 1, 4, 4, 1, 0, 0, 8, -1,		// SAY -> MOVEM
 	6, 0, 5, 4, 1, -1, 1, 1,					// setCopperSplit, clearCopperSplits, fillArea, saveArea, restoreArea, removeZBufferLayer, freeCostume, setFadeMask
 	3, 1,										// setHitMargin, setFadeSpeed
 	1, 0, 0, 0,									// particlesLoad, particlesStart, particlesStop, particlesFree
-	1, 3, 0, 0									// fadeTableLoad, fadeTableStart, fadeTableRatio, fadeTableTicks
+	1, 3, 0, 0,									// fadeTableLoad, fadeTableStart, fadeTableRatio, fadeTableTicks
+	3, 0										// cameraShake, cameraShakeStop
 };
 
 #pragma mark -
@@ -3090,6 +3091,26 @@ builtIn(fadeTableTicks)
 	return BR_CONTINUE;
 }
 
+//cameraShake( intensity, duration, falloff ): the picture inside the frame shakes (the frame and the toolbar stay): intensity in 1/100
+//pixel, for duration 1/100 s, then falling to nothing over falloff 1/100 s (PowerQuest's Camera.Shake (0.5, 2.4) is cameraShake (50,
+//240, 15)). A new shake replaces the running one. FALSE, and no shake, while a particle effect runs. A13.
+builtIn(cameraShake)
+{
+	UNUSEDALL
+	int v[3];
+	if (! popIntegers (fun, 3, v)) return BR_ERROR;
+	setVariable (&fun -> reg, SVT_INT, CstCameraShake (v[0], v[1], v[2]));
+	return BR_CONTINUE;
+}
+
+//cameraShakeStop(): the shake stops (the picture is still from the second frame on)
+builtIn(cameraShakeStop)
+{
+	UNUSEDALL
+	CstCameraShakeStop ();
+	return BR_CONTINUE;
+}
+
 #define FUNC(special,name)		{builtIn_ ## name},
 static struct builtInFunctionData builtInFunctionArray[] =
 {
@@ -3282,6 +3303,8 @@ FUNC (TRUE, fadeTableLoad)
 FUNC (TRUE, fadeTableStart)
 FUNC (TRUE, fadeTableRatio)
 FUNC (TRUE, fadeTableTicks)
+FUNC (TRUE, cameraShake)
+FUNC (TRUE, cameraShakeStop)
 };
 #undef FUNC
 

@@ -60,7 +60,12 @@ void CstScaleSprite( struct sprite *single, struct onScreenPerson *person, WORD 
 void CstSetCl(UWORD *copperlist);
 void CstSwapBuffer();
 void CstHwSpriteBegin();
-BOOL CstHwSprite( UWORD *block, int height, int x, int y);
+BOOL CstHwSprite( const void *who, UWORD *block, int height, int x, int y);
+void CstHwSpriteEnd();
+BOOL CstCameraShake( int intensity, int duration, int falloff);   /* A13: cameraShake, cameraShakeStop (custom.c) */
+void CstCameraShakeStop();
+void CstShakePass();
+void CstShakeSpriteOffset( int *dx, int *dy);
 void CstHwSpriteSwap();
 void CstUnfreeze();
 void CstInitVBlankHandler();

@@ -170,7 +170,7 @@ BOOL hardwareSprite (struct sprite *single, struct onScreenPerson * thisPerson)
 	int x1 = x - single->xhot;		// (no quirk for a negative hotspot here: the bank's own numbers, tools/amiga/amigaart.py)
 	int y1 = y - (single->yhot - thisPerson->floaty);
 
-	CstHwSprite (single->data, single->height, x1, y1);
+	CstHwSprite (thisPerson, single->data, single->height, x1, y1);
 
 	return mouseOverFrame (thisPerson, x1, y1, x1 + single->width, y1 + single->height);
 }
