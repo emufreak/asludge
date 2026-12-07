@@ -37,6 +37,7 @@ struct sprite *CstSpriteForPerson( struct sprite *single, struct onScreenPerson 
 void CstStartFadeOut( int count, int r, int g, int b);
 void CstSetFadeMask( int mask);
 void CstSetFadeSpeed( int levels);
+BOOL CstSetColour( int reg, int r, int g, int b);      /* setColour (custom.c) */
 BOOL CstSetCopperSplit( int y1, int y2, int reg, int r, int g, int b);
 void CstClearCopperSplits();
 void CstRefreshSplits();

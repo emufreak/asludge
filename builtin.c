@@ -95,7 +95,8 @@ int paramNum[] = {-1, 0, 1, 1, -1, -1, 1, 4, 4, 1, 0, 0, 8, -1,		// SAY -> MOVEM
 	3, 1,										// setHitMargin, setFadeSpeed
 	1, 0, 0, 0,									// particlesLoad, particlesStart, particlesStop, particlesFree
 	1, 3, 0, 0,									// fadeTableLoad, fadeTableStart, fadeTableRatio, fadeTableTicks
-	3, 0										// cameraShake, cameraShakeStop
+	3, 0,										// cameraShake, cameraShakeStop
+	4											// setColour
 };
 
 #pragma mark -
@@ -3111,6 +3112,18 @@ builtIn(cameraShakeStop)
 	return BR_CONTINUE;
 }
 
+//setColour( register, r, g, b ): the palette entry of a colour register (0 to 31) becomes the colour, each channel 0 to 15, as if a
+//backdrop had loaded it (a fade that holds the register gives it back to this colour; the next palette a backdrop loads replaces it).
+//TRUE if it was set (FALSE before a backdrop has loaded a palette, or for another register). The Cave darkens its characters with it.
+builtIn(setColour)
+{
+	UNUSEDALL
+	int v[4];
+	if (! popIntegers (fun, 4, v)) return BR_ERROR;
+	setVariable (&fun -> reg, SVT_INT, CstSetColour (v[0], v[1], v[2], v[3]));
+	return BR_CONTINUE;
+}
+
 #define FUNC(special,name)		{builtIn_ ## name},
 static struct builtInFunctionData builtInFunctionArray[] =
 {
@@ -3305,6 +3318,7 @@ FUNC (TRUE, fadeTableRatio)
 FUNC (TRUE, fadeTableTicks)
 FUNC (TRUE, cameraShake)
 FUNC (TRUE, cameraShakeStop)
+FUNC (TRUE, setColour)
 };
 #undef FUNC
 

@@ -230,7 +230,8 @@ void CstFadeIn() {
        VblankTicks, so a pass that takes longer than a frame does not stretch the fade. The colour words are written once a pass, so a
        pass of several frames skips the blends of the frames in between.
      - The registers it moves are 0 to 15 and those of the fade mask (E14), which the fades by passes take too. A register whose
-       palette word is none of the colours keeps its word.
+       palette word is none of the colours (setColour: the Cave's darkened characters) follows the nearest colour and shows its own
+       word again at rho 0.
      - The game loop writes them after its wait for the end of the frame (main_sludge.c, line 300 or 301) and the swap, when the Copper is done
        with its list: a word written then shows in the next frame's first lines, without a tear. Not in an interrupt: the frame interrupt
        holds counters only (the work here takes 4 to 7 raster lines; called from it, it halved the frame rate).
@@ -334,7 +335,16 @@ static void CstFtMatch() {
     for(int c=0; c<16; c++) {
       if( CstFtColours[CstFtKind][c].entries[1] == CstPalette[r]) { CstFtOf[r] = c; break; }
     }
-    if( CstFtOf[r] >= 0) CstFtMatched++; else CstFtUnmatched++;
+    if( CstFtOf[r] >= 0) { CstFtMatched++; continue; }
+    /* not one of the colours: the nearest one (the sum of the squared channel differences) */
+    UWORD best = 0xffff;
+    for(int c=0; c<16; c++) {
+      UWORD a = CstFtColours[CstFtKind][c].entries[1], b = CstPalette[r];
+      int dr = ((a >> 8) & 15) - ((b >> 8) & 15), dg = ((a >> 4) & 15) - ((b >> 4) & 15), db = (a & 15) - (b & 15);
+      UWORD d = (UWORD) (dr * dr + dg * dg + db * db);
+      if( d < best) { best = d; CstFtOf[r] = c; }
+    }
+    CstFtUnmatched++;
   }
 }
 
@@ -352,7 +362,7 @@ static void CstFtShow( UWORD rho) {
     words[c] = e[2 * i + 1];
   }
   for(int r=0; r<31; r++)
-    if( CstFtOf[r] >= 0) CstClColor[2 * r + 1] = words[(int) CstFtOf[r]];
+    if( CstFtOf[r] >= 0) CstClColor[2 * r + 1] = rho ? words[(int) CstFtOf[r]] : CstPalette[r];   /* (rho 0: the palette, also a word none of the colours has) */
   CstRefreshSplits();     /* (a split puts a register back to the word it has in the list) */
 }
 
@@ -438,7 +448,7 @@ void CstFadeTableStart( int kind, int frames, int out) {
     CstFtRunning = TRUE;
   }
   CstFtBusy = FALSE;
-  KPrintF("FADET: kind %ld, %ld frames, %s from rho %ld; %ld registers matched, %ld not", (long) kind, (long) frames, out ? "out" : "in",
+  KPrintF("FADET: kind %ld, %ld frames, %s from rho %ld; %ld registers matched, %ld by the nearest", (long) kind, (long) frames, out ? "out" : "in",
           (long) CstFtRho0, (long) CstFtMatched, (long) CstFtUnmatched);
 }
 
@@ -510,6 +520,18 @@ void CstFadeTableRegisters() {
   CstFtBusy = FALSE;
 }
 #endif
+
+/* setColour (register, r, g, b): the palette entry of a register (0 to 31) is the colour, each channel 0 to 15. It goes the way of a
+   palette that a backdrop loads: into the Copper list in the next pass, where a fade that holds the register leaves it until the fade
+   gives it back (a fade back to the palette ends at it, a table fade matches it again), and the next backdrop that loads a palette
+   replaces it. One register a call, nothing about a room here: the Cave darkens its characters with it (their registers hold no room
+   art there, wiki/decisions/cave-darkness-by-registers.md). FALSE, and nothing changed, without a palette or for another register. */
+BOOL CstSetColour( int reg, int r, int g, int b) {
+  if( !CstPalette || reg < 0 || reg > 31) return FALSE;
+  CstPalette[reg] = (CstClampChannel( r) << 8) | (CstClampChannel( g) << 4) | CstClampChannel( b);
+  CstLoadPalette = 1;
+  return TRUE;
+}
 
 /* To load the palette of a backdrop into the Copper list: the registers a fade has taken keep their colour. */
 static void CstLoadPaletteIntoCopper() {
