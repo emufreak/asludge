@@ -13,6 +13,20 @@
 #define CSTMAXHEIGHTSPRITE 200
 #define EMULATOR
 
+/* (A13) The screen buffers and the backdrop: rows of 21 words, the picture 8 pixels in. The display fetches 21 words from DDFSTRT $30
+   with a BPLCON1 base delay of 8, so the picture is where it was on the screen (the window is still DIWSTRT $2C81), and the frame's
+   inner edges (picture x 8 and 312) are word edges of the bitmap: the camera shake moves the frame's hole alone with BPLCON1 (the
+   Copper writes it in the middle of each line). Everything that addresses a buffer goes through these: a picture x is the bitmap's
+   x - CSTORIGIN; the bitmap's columns 0-7 and 328-335 are not shown. The fetch at $30 takes sprite 7's DMA slots on every line of the
+   picture: persons get sprites 2 to 6 (custom_hwsprite.c). The z-buffer's panels stay in the picture's own 40-byte rows.
+   wiki/plan-amiga.md section 18. */
+#define CSTROW 42                       /* bytes in a row of a screen buffer or the backdrop */
+#define CSTROWWORDS 21
+#define CSTORIGIN 8                     /* the picture's x 0 in the bitmap */
+#define CSTROWS 256                     /* rows: winHeight */
+#define CSTPLANE (CSTROW * CSTROWS)     /* a bitplane of a screen buffer or the backdrop */
+#define CSTBITMAPWIDTH (CSTROWWORDS * 16)
+
 #include <exec/execbase.h>
 #include <exec/types.h>
 #include <proto/dos.h>
@@ -72,8 +86,8 @@ ULONG CstClSprites[] = { 0x001200000, 0x001220000,0x001240000,0x001260000, 0x001
                  0x001360000, 0x001380000, 0x0013a0000, 0x0013c0000, 0x0013e0000  };
 
 ULONG CstClScreen[] = { 0x001fc0000, 0x001060000, 0x0009687ff,
-        0x0008e2c81, 0x00090f4c1,0x000920038, 0x0009400d0,   /* DIWSTRT $2C81, DIWSTOP $F4C1: line 44 to line 244 */
-        0x001020000, 0x001040024, 0x001080000, 0x0010a0000, 0x001005200 };
+        0x0008e2c81, 0x00090f4c1,0x000920030, 0x0009400d0,   /* DIWSTRT $2C81, DIWSTOP $F4C1: line 44 to line 244; (A13) DDFSTRT $30: 21 words */
+        0x001020088, 0x001040024, 0x001080000, 0x0010a0000, 0x001005200 };     /* (A13) BPLCON1 $0088: the bitmap's x 8 at the window's x 0 */
 
 ULONG CstClBitplanes[] = { 0x0e00000, 0x0e20000, 0x0e40000, 0x0e60000,
     0x0e80000, 0x0ea0000, 0x0ec0000, 0x0ee0000,
@@ -217,7 +231,7 @@ void CstFadeIn() {
        pass of several frames skips the blends of the frames in between.
      - The registers it moves are 0 to 15 and those of the fade mask (E14), which the fades by passes take too. A register whose
        palette word is none of the colours keeps its word.
-     - The game loop writes them right after its wait for the end of the frame (main_sludge.c, line 300 or 301), when the Copper is done
+     - The game loop writes them after its wait for the end of the frame (main_sludge.c, line 300 or 301) and the swap, when the Copper is done
        with its list: a word written then shows in the next frame's first lines, without a tear. Not in an interrupt: the frame interrupt
        holds counters only (the work here takes 4 to 7 raster lines; called from it, it halved the frame rate).
      - A fade by passes, started while a table fade holds the registers, takes over where they are. */
@@ -358,7 +372,7 @@ static ULONG CstFtBeam() {
 }
 #endif
 
-/* Called by the game loop once a pass, right after its wait for the end of the frame (main_sludge.c). */
+/* Called by the game loop once a pass, after its wait for the end of the frame and the swap (main_sludge.c). */
 void CstFadeTableTick() {
   if( !CstFtRunning) return;
   if( CstFtBusy) {
@@ -767,82 +781,6 @@ void CstFreeVec( APTR memptr ) {
 }
 
 
-void CstBlankScreen( int x1, int y1, int x2, int y2) {
-
-  // (quiet) KPrintF("CstBlankScreen: started\n");
-
-  if( !CstBackDrop) {
-    KPrintF("CstBlankScreen: Backdrop empty nothing to do\n");
-    return;
-  }
-
-  //CstLoadPalette = 0;
-
-  volatile struct Custom *custom = (struct Custom*)0xdff000;
-  //custom->color[0] = 0xf00;
-
-
-  WaitBlit();
-
-  UWORD width = (x2 - x1)/8;
-  UWORD height = (y2 - y1);
-
-  //Both Buffers need to be done
-  custom->bltafwm = 0xffff;
-  custom->bltalwm = 0xffff;
-  custom->bltamod = 0;
-  custom->bltbmod = 0;
-  custom->bltcmod = 0;
-  custom->bltdmod = 40 - width;
-  custom->bltcon1 = 0;
-  custom->bltcon0 = 0x0100;
-  ULONG bltdpt = (ULONG) CstBackDrop;
-  bltdpt += x1/8 + y1*40;
-
-  UWORD bltsize = height*64+width/2;
-  UWORD blitsize = width*height;
-
-  // (quiet) KPrintF("CstBlankScreen: Starting Blits\n");
-
-  for(int i2=0;i2<5;i2++)
-  {
-    custom->bltdpt = (APTR) bltdpt;
-    custom->bltsize = bltsize;
-    WaitBlit();
-    bltdpt += 40*256;
-  }
-
-  // (quiet) KPrintF("CstBlankScreen: Finished Blits\n");
-
-  struct CleanupQueue *next = CstCleanupQueueDrawBuffer;
-  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
-  CstCleanupQueueDrawBuffer->next = next;
-  CstCleanupQueueDrawBuffer->x = x1;
-  CstCleanupQueueDrawBuffer->y = y1;
-  CstCleanupQueueDrawBuffer->person = NULL;
-  CstCleanupQueueDrawBuffer->widthinwords = width/2;
-  CstCleanupQueueDrawBuffer->height = height;
-  CstCleanupQueueDrawBuffer->startxinbytes = x1/8;;
-  CstCleanupQueueDrawBuffer->starty = y1;
-
-  next = CstCleanupQueueViewBuffer;
-  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
-  CstCleanupQueueViewBuffer->next = next;
-  CstCleanupQueueViewBuffer->x = x1;
-  CstCleanupQueueViewBuffer->y = y1;
-  CstCleanupQueueViewBuffer->person = NULL;
-  CstCleanupQueueViewBuffer->widthinwords = width/2;
-  CstCleanupQueueViewBuffer->height = height;
-  CstCleanupQueueViewBuffer->startxinbytes = x1/8;
-  CstCleanupQueueViewBuffer->starty = y1;
-
-  // (quiet) KPrintF("CstBlankScreen: end\n");
-
-  //custom->color[0] = 0x000;
-}
-
-/* ---- Drawing into the backdrop: fillArea, saveArea, restoreArea ----------------------------------------------------------- */
-
 /* A rectangle of the backdrop in words of 16 pixels across, with the masks that cut its first and last word to the pixels in it. */
 struct CstArea
 {
@@ -850,6 +788,26 @@ struct CstArea
   WORD y, rows;
   UWORD firstmask, lastmask;
 };
+
+static BOOL CstClipArea( struct CstArea *area, int x1, int y1, int x2, int y2, int origin);
+static void CstFillPlanes( struct CstArea *area, int colour);
+static void CstQueueBackdropChange( struct CstArea *area);
+
+/* blankScreen (x1, y1, x2, y2): the backdrop's rectangle in colour 0, for both buffers. (A13) Through the area code, which knows the
+   bitmap's layout; it used to clear whole words from x1 / 8 (the picture's x 0 is not a word edge any more). */
+void CstBlankScreen( int x1, int y1, int x2, int y2) {
+  struct CstArea area;
+  if( !CstBackDrop) {
+    KPrintF("CstBlankScreen: Backdrop empty nothing to do\n");
+    return;
+  }
+  if( !CstClipArea( &area, x1, y1, x2, y2, CSTORIGIN)) return;
+  CstFillPlanes( &area, 0);
+  CstQueueBackdropChange( &area);
+}
+
+/* ---- Drawing into the backdrop: fillArea, saveArea, restoreArea ----------------------------------------------------------- */
+
 
 /* A box that is drawn into the backdrop and taken out again: its pixels before the drawing. */
 struct CstSavedArea
@@ -861,8 +819,9 @@ struct CstSavedArea
 #define CSTMAXSAVES 8
 static struct CstSavedArea CstSaves[CSTMAXSAVES];
 
-/* To find the part of a rectangle that is on the screen (x2 and y2 are the first column and row after it). */
-static BOOL CstClipArea( struct CstArea *area, int x1, int y1, int x2, int y2) {
+/* To find the part of a rectangle that is on the screen (x2 and y2 are the first column and row after it). The words and masks are
+   counted from `origin` pixels left of the picture: CSTORIGIN in a screen buffer or the backdrop, 0 in a z-buffer panel (A13). */
+static BOOL CstClipArea( struct CstArea *area, int x1, int y1, int x2, int y2, int origin) {
   if( x1 < 0) x1 = 0;
   if( y1 < 0) y1 = 0;
   if( x2 > (int) winWidth) x2 = winWidth;
@@ -870,6 +829,8 @@ static BOOL CstClipArea( struct CstArea *area, int x1, int y1, int x2, int y2) {
   if( x2 <= x1 || y2 <= y1) {
     return FALSE;
   }
+  x1 += origin;
+  x2 += origin;
   area->firstword = x1 >> 4;
   area->words = ((x2 - 1) >> 4) - area->firstword + 1;
   area->y = y1;
@@ -880,7 +841,7 @@ static BOOL CstClipArea( struct CstArea *area, int x1, int y1, int x2, int y2) {
 }
 
 static ULONG CstAreaOffset( struct CstArea *area) {
-  return area->y * (winWidth / 8) + area->firstword * 2;
+  return area->y * CSTROW + area->firstword * 2;
 }
 
 /* To queue the copy of a rectangle of the backdrop into one of the screen buffers (CstRestoreScreen does it before the next frame
@@ -888,7 +849,7 @@ static ULONG CstAreaOffset( struct CstArea *area) {
 static void CstQueueBackdropRectangle( struct CleanupQueue **queue, struct CstArea *area) {
   struct CleanupQueue *entry = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
   entry->next = *queue;
-  entry->x = area->firstword * 16;
+  entry->x = area->firstword * 16 - CSTORIGIN;      /* (the picture's x of the first word; only logged) */
   entry->y = area->y;
   entry->person = NULL;
   entry->widthinwords = area->words;
@@ -908,8 +869,8 @@ static void CstQueueBackdropChange( struct CstArea *area) {
    as the colour's bit for the plane says, where A is a word of ones that the area's masks cut to its pixels. */
 static void CstFillPlanes( struct CstArea *area, int colour) {
   volatile struct Custom *custom = (struct Custom*)0xdff000;
-  LONG screenrow = winWidth / 8;
-  ULONG screenplane = screenrow * winHeight;
+  LONG screenrow = CSTROW;
+  ULONG screenplane = CSTPLANE;
   ULONG at = (ULONG) CstBackDrop + CstAreaOffset( area);
 
   WaitBlit();
@@ -933,7 +894,7 @@ static void CstFillPlanes( struct CstArea *area, int colour) {
 /* fillArea (x1, y1, x2, y2, colour): colour is a register, 0 to 31; the area runs up to but not including x2 and y2. */
 BOOL CstFillArea( int x1, int y1, int x2, int y2, int colour) {
   struct CstArea area;
-  if( !CstBackDrop || colour < 0 || colour > 31 || !CstClipArea( &area, x1, y1, x2, y2)) {
+  if( !CstBackDrop || colour < 0 || colour > 31 || !CstClipArea( &area, x1, y1, x2, y2, CSTORIGIN)) {
     return FALSE;
   }
   CstFillPlanes( &area, colour);
@@ -944,8 +905,8 @@ BOOL CstFillArea( int x1, int y1, int x2, int y2, int colour) {
 /* To copy the five planes of an area between the backdrop and a saved block (A to D, no logic). */
 static void CstCopyArea( struct CstArea *area, UWORD *saved, BOOL fromBackdrop) {
   volatile struct Custom *custom = (struct Custom*)0xdff000;
-  LONG screenrow = winWidth / 8;
-  ULONG screenplane = screenrow * winHeight;
+  LONG screenrow = CSTROW;
+  ULONG screenplane = CSTPLANE;
   ULONG blockplane = area->words * 2 * area->rows;
   ULONG backdrop = (ULONG) CstBackDrop + CstAreaOffset( area);
   ULONG block = (ULONG) saved;
@@ -976,11 +937,12 @@ static int CstFreeSaveSlot() {
 }
 
 /* saveArea (x1, y1, x2, y2): keep the pixels of the backdrop under the area (whole words of 16 pixels: x1 rounds down and x2
-   up). Returns a number to give restoreArea, or 0 when there is no room. */
+   up; (A13) on the picture's 16-pixel grid, so the bitmap's words saved are a word wider than the area at most). Returns a number to
+   give restoreArea, or 0 when there is no room. */
 int CstSaveArea( int x1, int y1, int x2, int y2) {
   struct CstArea area;
   int slot = CstFreeSaveSlot();
-  if( !CstBackDrop || slot < 0 || !CstClipArea( &area, x1 & ~15, y1, (x2 + 15) & ~15, y2)) {
+  if( !CstBackDrop || slot < 0 || !CstClipArea( &area, x1 & ~15, y1, (x2 + 15) & ~15, y2, CSTORIGIN)) {
     return 0;
   }
   UWORD *block = CstAllocVec( 5 * area.words * 2 * area.rows, MEMF_CHIP);
@@ -1104,6 +1066,8 @@ void CstCountFrame()
 #define CSTBELOWPICTURE (CSTPICTURETOP + CSTPICTUREHEIGHT)
 #define CSTWAIT(line) ((((ULONG) (line)) << 24) | 0x00010000 | 0xFFFE)
 #define CSTMOVE(reg, value) ((((ULONG) 0x180 + 2 * (reg)) << 16) | (value))
+#define CSTMOVER(reg, value) ((((ULONG) (reg)) << 16) | (UWORD) (value))     /* a MOVE to any custom register (COP2LC, COPJMP2) */
+#define CSTWAITH(line, hp) (((((ULONG) (line)) & 0xff) << 24) | ((((ULONG) (hp)) & 0xfe) << 16) | 0x00010000 | 0xFFFE)
 
 #define CSTMAXSPLITS 4          /* a split is two events in the list, each a WAIT and a MOVE: 4 splits take 16 of its longs */
 
@@ -1125,8 +1089,10 @@ struct CstSplitEvent
 
 static struct CstSplit CstSplits[CSTMAXSPLITS];
 static int CstSplitCount = 0;
+static UWORD *CstShakeTailJump = NULL;  /* (A13) the tail's MOVEs to COP2LC while it jumps to a shake block (CstSwapBuffer sets them) */
 static ULONG *CstCopperTail = NULL;     /* where the part of the list starts that depends on the splits (after the colours) */
 static BOOL CstSplitsDirty = FALSE;     /* the tail must be written again, at the end of the frame (CstApplySplits) */
+static ULONG CstSplitsVersion = 1;      /* (A13) counts the changes of the split events: a shake block knows the version it holds */
 static int CstCopperWidth = 0;          /* the screen's width in bytes, which the tail needs for the modulos */
 
 static ULONG *CstBlankBelowPicture( ULONG *cl);
@@ -1138,6 +1104,9 @@ static void CstBuildCopperTail( ULONG *cl, int width);
 static BOOL CstPartRunning();                                   /* the particle effect (A11), below the splits */
 static ULONG *CstPartTail( ULONG *cl, struct CstSplitEvent *events, int count);
 static void CstPartFreeLater();
+static BOOL CstShakeInList();                                   /* the camera shake (A13), below the splits */
+static ULONG *CstShakeTail( ULONG *cl, struct CstSplitEvent *events, int count);
+static void CstShakeApply();
 
 /* To make the Copper list: set the sprite pointers, the screen and the bitplane pointers, load the 32 colours, and end it with the
    part that can change while the game runs (the splits), the switch-off of the bitplanes below the picture and the interrupt that
@@ -1175,14 +1144,14 @@ static ULONG *CstCopyLongs( ULONG *to, ULONG *from, int count) {
   return to;
 }
 
-/* A screen that is wider than the 40 bytes the display fetches needs the bitplane modulos. */
+/* A screen that is wider than the 42 bytes the display fetches (A13: 21 words from DDFSTRT $30) needs the bitplane modulos. */
 static ULONG *CstSetModulo( ULONG *cl, int width) {
-  if(width > 40) {
+  if(width > CSTROW) {
     UWORD *cw = (UWORD *) cl;
     *cw++ = 0x108;
-    *cw++ = width - 40;
+    *cw++ = width - CSTROW;
     *cw++ = 0x10a;
-    *cw++ = width - 40;
+    *cw++ = width - CSTROW;
     cl = (ULONG *) cw;
   }
   return cl;
@@ -1240,12 +1209,13 @@ void CstClearCopperSplits() {
    register white for the rest of the frame (the options below the one the mouse is over, in the dialog panel), or set it at the
    old split's line. Found 2026-11-16. */
 void CstRefreshSplits() {
-  if( CstCopperTail && (CstSplitCount > 0 || CstSplitsInList > 0 || CstPartRunning())) {   /* (the effect puts registers back below its window) */
+  CstSplitsVersion++;
+  if( CstCopperTail && (CstSplitCount > 0 || CstSplitsInList > 0 || CstPartRunning() || CstShakeInList())) {   /* (the effect puts registers back below its window; the shake's blocks hold the splits) */
     CstSplitsDirty = TRUE;
   }
 }
 
-/* Called by the game loop right after it has waited for the end of the frame, at raster line 300 or 301. The Copper raises its
+/* Called by the game loop after its wait for the end of the frame (raster line 300 or 301), the swap and the fade's tick. The Copper raises its
    interrupt at line 301 (the last instruction but one of the list) and then stops at the end of the list until the next frame
    starts, so from line 302 on nothing reads the tail and it can be written as a whole: 20 or 30 longs, a few microseconds, with
    the next frame's first instructions (the sprites, the colours) some lines away. */
@@ -1258,6 +1228,7 @@ void CstApplySplits() {
     } while( line >= (300 << 8) && line <= (301 << 8));
     CstBuildCopperTail( CstCopperTail, CstCopperWidth);
   }
+  CstShakeApply();        /* (A13) the shake's offset into the block of the buffer that the swap has just put on the screen */
   CstPartFreeLater();     /* (A11) a particle effect's Copper block and sprite lists, once nothing reads them */
 }
 
@@ -1294,8 +1265,11 @@ static ULONG *CstCopperSplits( ULONG *cl) {
   struct CstSplitEvent events[2 * CSTMAXSPLITS];
   int count = CstEventsOf( events);
   CstSortEvents( events, count);
+  CstShakeTailJump = NULL;
   if( CstPartRunning()) {
     cl = CstPartTail( cl, events, count);      /* (A11) the jump into the effect's block, the events inside its window in the block */
+  } else if( CstShakeInList()) {
+    cl = CstShakeTail( cl, events, count);     /* (A13) the jump into the shown buffer's shake block, which holds the events */
   } else {
     for(int i=0; i<count; i++) {
       *cl++ = CSTWAIT( events[i].line);
@@ -1304,6 +1278,323 @@ static ULONG *CstCopperSplits( ULONG *cl) {
   }
   CstSplitsInList = count / 2;
   return cl;
+}
+
+/* ---- The camera shake (A13: cameraShake, cameraShakeStop) --------------------------------------------------------------------- */
+
+/* The picture inside the frame moves, the frame and the toolbar don't (the user: "the border should not move just the content", the
+   Copper only). wiki/plan-amiga.md section 18; measured in the POC poc/shake (method A30, A13.0).
+     - Horizontally: the display fetches 21 words from DDFSTRT $30 with a base delay of 8 (CstClScreen), and the frame's inner edges are
+       word edges of the bitmap (CSTORIGIN). On each line of the hole the Copper sets BPLCON1 = 8 + dx before word 1 goes into Denise's
+       shifters and 8 again before word 20 does: words 1 to 19, the hole, come dx pixels later (dx 0 to 7, only to the right: a delay
+       below 8 would cut the frame's left bar). The hole's left dx columns are colour 0. On the corner ornaments' rows (7-12, 166-170)
+       only words 2 to 18 move: the ornaments reach into words 1 and 19.
+     - Vertically: the modulos move the rows with the 8-pixel bars (13 to 165) by dy: -dy rows at the end of the row above the first
+       moved one, +dy rows at the end of the last. The corner rows don't follow; |dy| rows show twice at the top or the bottom.
+     - The model is the original's (QuestCameraComponent.cs 412-481) in whole numbers, shared with the POC and the checks
+       (tools/amiga/shaketab.py; its table is custom_shake_tab.h): the intensity stays for the duration, then falls to 0 in a straight
+       line over the falloff; the noise is read at the frame counter, so the shake's phase follows the clock as the original's does.
+     - Each buffer has a Copper block: every line of the hole with its two WAITs and MOVEs, the split events merged in by line, then the
+       end of the frame. While a shake is on, the list's tail only jumps into the block of the buffer on the screen; the swap switches
+       the jump with the bitplane pointers. The offset is worked out once a pass for the buffer that is drawn (CstShakePass), the
+       persons' hardware sprites are placed with it (custom_hwsprite.c), and it goes into that buffer's block after the frame wait and the
+       swap that shows it, before the Copper reaches the hole (CstShakeApply: one word a line when dx changed, the modulos of two rows):
+       the frame interrupt keeps only counters.
+     - A block is written whole (about 1,000 longs, 1.8 ms on the A1200) only when nothing reads it, never at line 302, where the
+       tail has to be ready within about 14 lines: both when a shake starts with no block in the list, and a buffer's own block in
+       the pass that draws it when the split events changed (CstSplitsVersion), so a split change shows with the buffer drawn after it.
+     - Never with a particle effect (A11): both use the hole's lines. particlesStart stops a shake, cameraShake refuses to start one
+       while an effect runs.
+   The engine built with -DSHAKEHOLD (a dev build for the pictures of A13.5) holds cameraShake (dx, dy, 0) as that offset in pixels
+   until cameraShakeStop. */
+
+#include "custom_shake_tab.h"
+
+extern volatile ULONG VblankTicks;      /* main.c */
+
+#define CSTSHAKE_HOLE0 7            /* the frame's hole: rows 7 to 170 (gui/picture_frame.png) */
+#define CSTSHAKE_HOLE1 170
+#define CSTSHAKE_BAR0 13            /* the rows whose frame sides are the 8-pixel bars */
+#define CSTSHAKE_BAR1 165
+#define CSTSHAKE_LINES (CSTSHAKE_HOLE1 - CSTSHAKE_HOLE0 + 1)
+#define CSTSHAKE_HSET 0x3c          /* A13.0's calibration: BPLCON1 = 8 + dx clean from WAITs $38-$3E (before word 1's copy), */
+#define CSTSHAKE_HRESET 0xd4        /* = 8 from $D4-$D6 (before word 20's); */
+#define CSTSHAKE_ORN 8              /* on the ornament rows one word further in */
+#define CSTSHAKE_BLOCKLONGS (6 * CSTSHAKE_LINES + 4 * CSTMAXSPLITS + 3 + 4)
+#define CSTBPLCON1 0x102
+#define CSTBPL1MOD 0x108
+#define CSTBPL2MOD 0x10a
+
+struct CstShakeBuffer { ULONG *buffer; WORD dx, dy; };
+
+static ULONG *CstShakeBlock[2] = { NULL, NULL };   /* chip RAM, from the first shake on */
+static UWORD CstShakeAt[2][CSTSHAKE_LINES];       /* the index of each hole line's MOVE to BPLCON1 in a block */
+static UWORD CstShakeCon[2];                      /* the BPLCON1 a block holds on the hole's lines */
+static ULONG CstShakeBlockVersion[2] = { 0, 0 };  /* the split events' version a block was written with (0: never) */
+static WORD CstShakeModRow[2][2];                 /* the two rows of a block whose modulos are not 0 (-1: none) */
+static struct CstShakeBuffer CstShakeBuffers[2];  /* the offset each buffer was drawn with; block k is buffer k's */
+static BOOL CstShakeOn = FALSE;                   /* the model runs */
+static ULONG CstShakeStartTick;
+static LONG CstShakeI0, CstShakeDur, CstShakeFall; /* 1/256 px, frames, frames */
+static int CstShakeWorstDx = 0, CstShakeWorstDy = 0;
+static ULONG CstShakePasses = 0;
+static ULONG CstShakeWriteCc = 0, CstShakeBuildCc = 0;   /* the most colour clocks a pass's offset writes and the blocks' build took */
+static ULONG CstShakeBackReads = 0;     /* timings whose end read the beam before their start (left out of the most) */
+static LONG CstShakeLine0 = 999, CstShakeLine1 = -1;     /* the first and the last line a pass's offset writes started on */
+
+/* The time in colour clocks (227 a line, 0.28 us each), to time the shake's work for its log: the frames (VblankTicks) and the beam's
+   place counted from line 301, where the Copper's interrupt counts the frame (main.c, INTB_COPER), so that the two go up together.
+   A timing that ends before it starts is counted, not taken for a frame less a little. (With the beam alone the writes came out as
+   20,018 us at the real speed in every shake; with the beam from line 0 a write that started at line 300, before the interrupt, got
+   a frame too many.) */
+static ULONG CstShakeBeam() {
+  ULONG ticks = VblankTicks;
+  ULONG vh = *(volatile ULONG *) 0xdff004;
+  LONG at = (LONG) (((vh >> 8) & 0x1ff) * 227 + (vh & 0xff)) - 301 * 227;
+  if( at < 0) at += 313 * 227;
+  return ticks * (313 * 227) + (ULONG) at;
+}
+
+static void CstShakeTime( ULONG start, ULONG *most) {
+  LONG took = (LONG) (CstShakeBeam() - start);
+  if( took < 0) {
+    CstShakeBackReads++;
+    return;
+  }
+  if( (ULONG) took > *most) *most = took;
+}
+
+static void CstShakeLogCost() {
+  KPrintF("SHAKE: offsets written from line %ld to %ld, at most %ld us a pass; a block's build %ld us; %ld read back",
+          (long) CstShakeLine0, (long) CstShakeLine1, (long) (CstShakeWriteCc * 282 / 1000), (long) (CstShakeBuildCc * 282 / 1000),
+          (long) CstShakeBackReads);
+}
+
+static int CstShakeIndexOf( ULONG *buffer) {
+  for(int i=0; i<2; i++) if( CstShakeBuffers[i].buffer == buffer) return i;
+  for(int i=0; i<2; i++) if( !CstShakeBuffers[i].buffer) { CstShakeBuffers[i].buffer = buffer; return i; }
+  return 0;
+}
+
+/* Is the tail to jump into a block: the model runs, or a buffer was drawn with an offset (it is still to be shown, or on the screen). */
+static BOOL CstShakeInList() {
+  return CstShakeOn || CstShakeBuffers[0].dx || CstShakeBuffers[0].dy || CstShakeBuffers[1].dx || CstShakeBuffers[1].dy;
+}
+
+static void CstShakeBuildBlock( int b) {
+  struct CstSplitEvent events[2 * CSTMAXSPLITS];
+  int count = CstEventsOf( events);
+  CstSortEvents( events, count);
+  ULONG start = CstShakeBeam();
+  ULONG *cl = CstShakeBlock[b];
+  int e = 0;
+  CstShakeBlockVersion[b] = CstSplitsVersion;
+  CstShakeCon[b] = 0x0088;
+  CstShakeModRow[b][0] = CstShakeModRow[b][1] = -1;
+  for(int r = CSTSHAKE_HOLE0; r <= CSTSHAKE_HOLE1; r++) {
+    int line = CSTPICTURETOP + r;
+    for( ; e < count && events[e].line <= line; e++) {
+      *cl++ = CSTWAIT( events[e].line);
+      *cl++ = CSTMOVE( events[e].reg, events[e].colour);
+    }
+    int orn = (r < CSTSHAKE_BAR0 || r > CSTSHAKE_BAR1) ? CSTSHAKE_ORN : 0;
+    *cl++ = CSTWAITH( line, CSTSHAKE_HSET + orn);
+    CstShakeAt[b][r - CSTSHAKE_HOLE0] = cl - CstShakeBlock[b];
+    *cl++ = CSTMOVER( CSTBPLCON1, 0x0088);
+    *cl++ = CSTMOVER( CSTBPL1MOD, 0);
+    *cl++ = CSTMOVER( CSTBPL2MOD, 0);
+    *cl++ = CSTWAITH( line, CSTSHAKE_HRESET - orn);
+    *cl++ = CSTMOVER( CSTBPLCON1, 0x0088);
+  }
+  for( ; e < count; e++) {
+    *cl++ = CSTWAIT( events[e].line);
+    *cl++ = CSTMOVE( events[e].reg, events[e].colour);
+  }
+  cl = CstBlankBelowPicture( cl);
+  CstEndFrame( cl);
+  CstShakeTime( start, &CstShakeBuildCc);
+}
+
+/* The tail while shaking (CstCopperSplits, at line 302): only the jump into the block of the buffer on the screen, at the top of the
+   frame (its MOVEs follow the colours, with no WAIT before them); the blocks hold the split events (CstShakeBuildBlock). */
+static ULONG *CstShakeTail( ULONG *cl, struct CstSplitEvent *events, int count) {
+  (void) events;
+  (void) count;
+  ULONG block = (ULONG) CstShakeBlock[CstShakeIndexOf( CstViewBuffer)];
+  CstShakeTailJump = (UWORD *) cl;
+  *cl++ = CSTMOVER( 0x084, block >> 16);         /* COP2LCH */
+  *cl++ = CSTMOVER( 0x086, block & 0xffff);      /* COP2LCL */
+  *cl++ = CSTMOVER( 0x08a, 0);                   /* COPJMP2: the block ends the frame */
+  return cl;
+}
+
+/* A block's offset: BPLCON1 = 8 + dx on every line of the hole (one word a line, only when dx changed), and the modulos of dy (see the
+   top of the section) on two rows; the two rows that had them get 0 again. */
+static void CstShakeSetMod( int b, int r, WORD mod) {
+  ULONG *at = CstShakeBlock[b] + CstShakeAt[b][r - CSTSHAKE_HOLE0];
+  at[1] = CSTMOVER( CSTBPL1MOD, mod);
+  at[2] = CSTMOVER( CSTBPL2MOD, mod);
+}
+
+static void CstShakeWrite( int b, int dx, int dy) {
+  ULONG *block = CstShakeBlock[b];
+  UWORD con = 0x0088 + 0x0011 * dx;
+  if( con != CstShakeCon[b]) {
+    for(int i=0; i<CSTSHAKE_LINES; i++) ((UWORD *) (block + CstShakeAt[b][i]))[1] = con;
+    CstShakeCon[b] = con;
+  }
+  for(int k=0; k<2; k++) {
+    if( CstShakeModRow[b][k] >= 0) CstShakeSetMod( b, CstShakeModRow[b][k], 0);
+    CstShakeModRow[b][k] = -1;
+  }
+  if( dy) {
+    int first = CSTSHAKE_BAR0, last = CSTSHAKE_BAR1;   /* the rows that show another row: dy > 0: 13 + dy to 165, dy < 0: 13 to 165 + dy */
+    if( dy > 0) first += dy; else last += dy;
+    CstShakeSetMod( b, first - 1, -CSTROW * dy);
+    CstShakeSetMod( b, last, CSTROW * dy);
+    CstShakeModRow[b][0] = first - 1;
+    CstShakeModRow[b][1] = last;
+  }
+}
+
+/* After the frame wait and the swap (CstApplySplits): the buffer that the swap has just put on the screen (the one this pass drew) gets its
+   offset into its block. Nothing reads the block now: the Copper jumps into it at the top of the next frame and reaches the hole's first
+   line at line 51 (the writes end by line 10 at the latest). */
+static void CstShakeApply() {
+  if( !CstShakeTailJump) return;
+  ULONG start = CstShakeBeam();
+  LONG line = (LONG) ((*(volatile ULONG *) 0xdff004 >> 8) & 0x1ff);
+  if( line < CstShakeLine0) CstShakeLine0 = line;
+  if( line > CstShakeLine1) CstShakeLine1 = line;
+  int b = CstShakeIndexOf( CstViewBuffer);
+  CstShakeWrite( b, CstShakeBuffers[b].dx, CstShakeBuffers[b].dy);
+  CstShakeTime( start, &CstShakeWriteCc);
+}
+
+/* The swap: the tail jumps into the block of the buffer that goes on the screen (with the bitplane pointers, at the top of the frame). */
+static void CstShakeSwap() {
+  if( !CstShakeTailJump) return;
+  ULONG block = (ULONG) CstShakeBlock[CstShakeIndexOf( CstViewBuffer)];
+  CstShakeTailJump[1] = (UWORD) (block >> 16);
+  CstShakeTailJump[3] = (UWORD) (block & 0xffff);
+}
+
+/* cameraShake (intensity, duration, falloff): intensity in 1/100 pixel, duration and falloff in 1/100 s (the C#'s Camera.Shake (0.5,
+   2.4) is cameraShake (50, 240, 15): its defaults are 0.1 s and 0.15 s). A new shake replaces the running one. FALSE when a particle
+   effect runs (it is not started). */
+BOOL CstCameraShake( int intensity, int duration, int falloff) {
+  if( CstPartRunning()) {
+    KPrintF("SHAKE: not started (%ld, %ld, %ld): a particle effect runs", (long) intensity, (long) duration, (long) falloff);
+    return FALSE;
+  }
+  if( !CstShakeBlock[0]) {
+    for(int b=0; b<2; b++) CstShakeBlock[b] = CstAllocVec( 4 * CSTSHAKE_BLOCKLONGS, MEMF_CHIP);
+    if( !CstShakeBlock[0] || !CstShakeBlock[1]) {
+      KPrintF("SHAKE: no chip RAM for the blocks");
+      return FALSE;
+    }
+  }
+#ifdef SHAKEHOLD
+  CstShakeI0 = intensity;                       /* (the dev build: the offset itself, held) */
+  CstShakeDur = duration;
+  CstShakeFall = 0;
+#else
+  CstShakeI0 = (intensity * 256 + 50) / 100;
+  CstShakeDur = (duration + 1) / 2;
+  CstShakeFall = (falloff + 1) / 2;
+#endif
+  CstShakePasses = 0;
+  CstShakeWorstDx = CstShakeWorstDy = 0;
+  CstShakeWriteCc = CstShakeBuildCc = CstShakeBackReads = 0;
+  CstShakeLine0 = 999;
+  CstShakeLine1 = -1;
+  if( !CstShakeTailJump) {
+    for(int b=0; b<2; b++) CstShakeBuildBlock( b);     /* (no block is in the list: the Copper reads neither) */
+  }
+  CstShakeStartTick = VblankTicks;
+  CstShakeOn = TRUE;
+  KPrintF("SHAKE: start I %ld/256 px, %ld + %ld frames, at tick %ld", (long) CstShakeI0, (long) CstShakeDur, (long) CstShakeFall,
+          (long) CstShakeStartTick);
+  return TRUE;
+}
+
+/* cameraShakeStop (): the model stops; the next two passes draw both buffers at rest, so the picture is still from the second frame
+   on. The buffer that this pass drew keeps its offset until it has been shown: its persons' sprites were placed with it. */
+void CstCameraShakeStop() {
+  if( CstShakeOn) {
+    KPrintF("SHAKE: stopped at frame %ld after %ld passes", (long) (VblankTicks - CstShakeStartTick), (long) CstShakePasses);
+    CstShakeLogCost();
+  }
+  CstShakeOn = FALSE;
+}
+
+/* The shake ends at once, both offsets 0 (a particle effect takes the hole's lines, the buffers go): a frame's sprites may be off. */
+static void CstShakeHalt() {
+  CstCameraShakeStop();
+  for(int b=0; b<2; b++) CstShakeBuffers[b].dx = CstShakeBuffers[b].dy = 0;
+  if( CstShakeTailJump && CstCopperTail) CstSplitsDirty = TRUE;
+}
+
+/* The pass (sludgeDisplay, after the swap): the offset of the buffer that is drawn now, for the frame counter now. When the tail has to
+   take the jump in or out, it is written again at line 302. */
+void CstShakePass() {
+  BOOL before = CstShakeTailJump != NULL;
+  struct CstShakeBuffer *buf = &CstShakeBuffers[CstShakeIndexOf( CstDrawBuffer)];
+  int dx = 0, dy = 0;
+  if( CstShakeOn) {
+    LONG k = (LONG) (VblankTicks - CstShakeStartTick);
+#ifdef SHAKEHOLD
+    dx = CstShakeI0;
+    dy = CstShakeDur;
+#else
+    LONG i = -1;
+    if( k < CstShakeDur) i = CstShakeI0;
+    else if( k < CstShakeDur + CstShakeFall) i = CstShakeI0 * (CstShakeDur + CstShakeFall - k) / CstShakeFall;
+    if( i < 0) {
+      CstShakeOn = FALSE;
+      KPrintF("SHAKE: end at frame %ld (%ld + %ld) after %ld passes, the most dx %ld, dy %ld", (long) k, (long) CstShakeDur,
+              (long) CstShakeFall, (long) CstShakePasses, (long) CstShakeWorstDx, (long) CstShakeWorstDy);
+      CstShakeLogCost();
+    } else {
+      const short *noise = &shakeNoise[2 * (VblankTicks % SHAKE_PERIOD)];
+      dx = (i * noise[0] + 16384) >> 15;
+      dy = (i * noise[1] + 16384) >> 15;
+    }
+#endif
+    if( dx < 0) dx = 0;
+    if( dx > SHAKE_DX_MAX) dx = SHAKE_DX_MAX;
+    if( dy < -SHAKE_DY_MAX) dy = -SHAKE_DY_MAX;
+    if( dy > SHAKE_DY_MAX) dy = SHAKE_DY_MAX;
+    if( CstShakeOn) {
+      CstShakePasses++;
+      if( dx > CstShakeWorstDx) CstShakeWorstDx = dx;
+      if( (dy < 0 ? -dy : dy) > CstShakeWorstDy) CstShakeWorstDy = dy < 0 ? -dy : dy;
+    }
+  }
+  buf->dx = dx;
+  buf->dy = dy;
+  BOOL inList = CstShakeInList();
+  int b = buf - CstShakeBuffers;
+  if( inList && CstShakeBlockVersion[b] != CstSplitsVersion) CstShakeBuildBlock( b);   /* (the split events changed: the block of the
+                                                                                          buffer drawn now, which the Copper does not read) */
+  if( inList != before) CstSplitsDirty = TRUE;
+}
+
+/* The offset of the buffer that is drawn now, for the persons' hardware sprites (custom_hwsprite.c). */
+void CstShakeSpriteOffset( int *dx, int *dy) {
+  struct CstShakeBuffer *buf = &CstShakeBuffers[CstShakeIndexOf( CstDrawBuffer)];
+  *dx = buf->dx;
+  *dy = buf->dy;
+}
+
+/* The screen buffers are given up or made again (CstFreeBuffer, CstReserveBackdrop): a shake ends, the blocks forget their buffers. */
+static void CstShakeForgetBuffers() {
+  CstShakeHalt();
+  for(int b=0; b<2; b++) {
+    CstShakeBuffers[b].buffer = NULL;
+    CstShakeBuffers[b].dx = CstShakeBuffers[b].dy = 0;
+  }
+  CstShakeTailJump = NULL;
 }
 
 /* ---- The particle effect (A11: particlesLoad, particlesStart, particlesStop, particlesFree) ---------------------------------- */
@@ -1326,14 +1617,11 @@ static ULONG *CstCopperSplits( ULONG *cl) {
 
 #define CSTPART_HEADER 44
 #define CSTPART_MAXREGS 32
-#define CSTMOVER(reg, value) ((((ULONG) (reg)) << 16) | (UWORD) (value))     /* a MOVE to any custom register (COP2LC, COPJMP2) */
-#define CSTWAITH(line, hp) (((((ULONG) (line)) & 0xff) << 24) | ((((ULONG) (hp)) & 0xfe) << 16) | 0x00010000 | 0xFFFE)
 
 struct CstPartHead { UWORD birth, count; WORD x, y; ULONG first; };     /* as in the file: 12 bytes */
 struct CstPartState { UWORD *base, *cur; WORD x, y; UWORD birth, count; };   /* the corner after the word at cur (its words start at base) */
 struct CstPartRect { ULONG *buffer; WORD x0, x1, y0, y1; WORD frame; };  /* words x0..x1, rows y0..y1 (y1 < y0: none) */
 
-extern volatile ULONG VblankTicks;      /* main.c */
 extern UWORD CstHwSpriteBlocked;        /* custom_hwsprite.c */
 BOOL CstHwSpriteInUse( int sprite);
 
@@ -1483,14 +1771,14 @@ static void CstPartClear( struct CstPartRect *r) {
   if( r->y1 >= r->y0 && r->buffer && CstBackDrop) {
     volatile struct Custom *custom = (struct Custom*)0xdff000;
     int words = r->x1 - r->x0 + 1;
-    ULONG offset = CstPartPlane * 40 * 256 + r->y0 * 40 + r->x0 * 2;
+    ULONG offset = CstPartPlane * CSTPLANE + r->y0 * CSTROW + r->x0 * 2;
     WaitBlit();
     custom->bltcon0 = 0x09f0;                     /* D = A */
     custom->bltcon1 = 0;
     custom->bltafwm = 0xffff;
     custom->bltalwm = 0xffff;
-    custom->bltamod = 40 - 2 * words;
-    custom->bltdmod = 40 - 2 * words;
+    custom->bltamod = CSTROW - 2 * words;
+    custom->bltdmod = CSTROW - 2 * words;
     custom->bltapt = (APTR) ((UBYTE *) CstBackDrop + offset);
     custom->bltdpt = (APTR) ((UBYTE *) r->buffer + offset);
     custom->bltsize = ((r->y1 - r->y0 + 1) << 6) | words;
@@ -1650,8 +1938,12 @@ BOOL CstParticlesStart() {
     if( CstPartChan[c] >= 2) blocked |= 1 << (CstPartChan[c] - 2);
   }
   CstHwSpriteBlocked = blocked;
+  if( CstShakeOn) {
+    KPrintF("SHAKE: stopped by the particle effect");     /* (A13: the two use the hole's lines) */
+    CstShakeHalt();
+  }
   for(int i=0; i<CstPartCount; i++) {
-    CstPartState[i].x = CstPartHeads[i].x;
+    CstPartState[i].x = CstPartHeads[i].x + CSTORIGIN;    /* (A13) the plot works in the bitmap's x */
     CstPartState[i].y = CstPartHeads[i].y;
     CstPartState[i].base = CstPartWords + CstPartHeads[i].first;
     CstPartState[i].cur = CstPartState[i].base;   /* (word 0 moves nothing) */
@@ -1705,7 +1997,7 @@ void CstParticlesDraw() {
   }
   int frame = CstPartFrame;
   struct CstPartRect *r = CstPartRectOf( CstDrawBuffer);
-  UBYTE *plane = (UBYTE *) CstDrawBuffer + CstPartPlane * 40 * 256;
+  UBYTE *plane = (UBYTE *) CstDrawBuffer + CstPartPlane * CSTPLANE;
   WORD y0 = r->y0, y1 = r->y1;
   WaitBlit();                                /* the persons' blits and the clear are done */
   ULONG lineStart = ((*(volatile ULONG *) 0xdff004) >> 8) & 0x1ff;
@@ -1730,19 +2022,21 @@ void CstParticlesDraw() {
       st->y = y;
     }
     int n = *want & 7;
-    if( !n || (UWORD) x > 320 - 7 || (UWORD) y > 256 - 7) continue;
-    UBYTE *at = plane + (y << 5) + (y << 3) + ((x >> 3) & ~1);
+    if( !n || (UWORD) x > CSTBITMAPWIDTH - 7 || (UWORD) y > 256 - 7) continue;     /* (A13: x is the bitmap's) */
+    ULONG row;                                  /* (A13) y * 42: one MULU (6 bytes) keeps the loop in the cache, the shifts made it 266 */
+    __asm__( "mulu.w #42,%0" : "=d" (row) : "0" (y));
+    UBYTE *at = plane + row + ((x >> 3) & ~1);
     ULONG mask = masks[(n << 4) + (x & 15)];
     if( (x & 15) + n <= 16) {
       UWORD m16 = mask >> 16;
-      do { *(UWORD *) at |= m16; at += 40; } while( --n);
+      do { *(UWORD *) at |= m16; at += CSTROW; } while( --n);
     } else {
-      do { *(ULONG *) at |= mask; at += 40; } while( --n);
+      do { *(ULONG *) at |= mask; at += CSTROW; } while( --n);
     }
     if( y < y0) y0 = y;
     if( y + 6 > y1) y1 = y + 6;
   }
-  r->x0 = 0; r->x1 = 19; r->y0 = y0; r->y1 = y1 > 255 ? 255 : y1;
+  r->x0 = 0; r->x1 = CSTROWWORDS - 1; r->y0 = y0; r->y1 = y1 > 255 ? 255 : y1;
   r->frame = frame;
   CstPartLastFrame = frame;
   CstPartPasses++;
@@ -1766,11 +2060,11 @@ void CstParticlesCount() {
   ULONG *buffers[2] = { CstDrawBuffer, CstViewBuffer };
   for(int b=0; b<2; b++) {
     ULONG bits = 0;
-    UBYTE *plane = (UBYTE *) buffers[b] + 4 * 40 * 256;
-    UBYTE *back = (UBYTE *) CstBackDrop + 4 * 40 * 256;
+    UBYTE *plane = (UBYTE *) buffers[b] + 4 * CSTPLANE;
+    UBYTE *back = (UBYTE *) CstBackDrop + 4 * CSTPLANE;
     for(int y=7; y<171 && buffers[b] && CstBackDrop; y++)
-      for(int x=1; x<39; x++) {
-        UBYTE v = plane[y * 40 + x] ^ back[y * 40 + x];
+      for(int x=2; x<40; x++) {             /* (A13) the bitmap's bytes 2 to 39: the picture's x 8 to 311 */
+        UBYTE v = plane[y * CSTROW + x] ^ back[y * CSTROW + x];
         while( v) { bits += v & 1; v >>= 1; }
       }
     KPrintF("PART: plane 5 of buffer %ld differs from the backdrop in %ld pixels of lines 7-170, x 8-311", (long) b, (long) bits);
@@ -1798,13 +2092,13 @@ void CstCreateZBufferLayer (BYTE *zbufferdata, UWORD x, UWORD y, UWORD width, UW
   custom->bltsize = 256 * 64 + 20;
 
   struct CstArea area;
-  if( !CstClipArea( &area, x, y, x + width, y + height)) {
+  if( !CstClipArea( &area, x, y, x + width, y + height, 0)) {      /* (a panel is in the picture's own 40-byte rows) */
     return;
   }
   WaitBlit();
   custom->bltafwm = area.firstmask;
   custom->bltalwm = area.lastmask;
-  custom->bltdmod = winWidth / 8 - area.words * 2;
+  custom->bltdmod = winWidth / 8 - area.words * 2;          /* (the panel's 40-byte rows, not the screen's) */
   custom->bltcon0 =  0x1f0;
   custom->bltcon1 = 0x0;
   custom->bltdpt = zbufferdata + (area.y * (winWidth / 8)) + area.firstword * 2;
@@ -1834,11 +2128,12 @@ void CstDisplayCursor(UWORD x, UWORD y, UWORD height, UBYTE *spritedata)
 }
 
 void CstFreeBuffer( ) {
+  CstShakeForgetBuffers();
   CstForgetSavedAreas();
   CstParticlesFree();
   CstPartFreeLater();
-  if( CstDrawBuffer) CstFreeVec(CstDrawBuffer);
-  if( CstViewBuffer) CstFreeVec(CstViewBuffer);
+  if( CstDrawBuffer) CstFreeVec( (UBYTE *) CstDrawBuffer - CSTROW);     /* (A13) the buffers start a row of border earlier (CstReserveBackdrop); */
+  if( CstViewBuffer) CstFreeVec( (UBYTE *) CstViewBuffer - CSTROW);     /* freeing the pointer itself left them to Exec as "corruption" */
   if( CstCopperList) CstFreeVec(CstCopperList);
   if( CstBackDrop) CstFreeVec(CstBackDrop);
   if( CstBackDropBackup) CstFreeVec(CstBackDropBackup);
@@ -1857,7 +2152,7 @@ void CstFreeze( ) {
 
   KPrintF("CstFreeze: Freezing Background Started");
 
-  UWORD size = winWidth/8*winHeight*5;
+  UWORD size = CstBackdropSize;
 
   //Writing to Framebuffer
   volatile struct Custom *custom = (struct Custom*)0xdff000;
@@ -1875,7 +2170,7 @@ void CstFreeze( ) {
   }
 
 #ifdef EMULATOR
-  debug_register_bitmap(CstBackDropBackup, "BackDropBackup", winWidth, winHeight, 5, 0);
+  debug_register_bitmap(CstBackDropBackup, "BackDropBackup", CSTBITMAPWIDTH, winHeight, 5, 0);
 #endif
 
   ULONG *src = (ULONG *) CstBackDrop;
@@ -1900,7 +2195,7 @@ void CstFreeze( ) {
   CstCleanupQueueDrawBuffer->x = 0;
   CstCleanupQueueDrawBuffer->y = 0;
   CstCleanupQueueDrawBuffer->person = NULL;
-  CstCleanupQueueDrawBuffer->widthinwords = winWidth/16;
+  CstCleanupQueueDrawBuffer->widthinwords = CSTROWWORDS;
   CstCleanupQueueDrawBuffer->height = winHeight;
   CstCleanupQueueDrawBuffer->startxinbytes = 0;
   CstCleanupQueueDrawBuffer->starty = 0;
@@ -1911,7 +2206,7 @@ void CstFreeze( ) {
   CstCleanupQueueViewBuffer->x = 0;
   CstCleanupQueueViewBuffer->y = 0;
   CstCleanupQueueViewBuffer->person = NULL;
-  CstCleanupQueueViewBuffer->widthinwords = winWidth/16;
+  CstCleanupQueueViewBuffer->widthinwords = CSTROWWORDS;
   CstCleanupQueueViewBuffer->height = winHeight;
   CstCleanupQueueViewBuffer->startxinbytes = 0;
   CstCleanupQueueViewBuffer->starty = 0;
@@ -1944,7 +2239,6 @@ void CstLoadBackdrop( BPTR fp, int x, int y, int loadpalette) {
 
     UWORD widthbyteslayer = width/8;
     UWORD widthwordslayer = widthbyteslayer/2;
-    UWORD widthbytesbackdrop = winWidth / 8;
     UWORD sizeplane =  widthbyteslayer*height;
     UWORD size = sizeplane * 5; //Todo other number of bitplanes
 
@@ -1976,12 +2270,12 @@ void CstLoadBackdrop( BPTR fp, int x, int y, int loadpalette) {
 
 
   //Load Picture From Disk
-  UWORD *tmpbuffer = CstAllocVec(size, MEMF_CHIP); //Todo other number of bitplanes
+  UWORD *tmpbuffer = CstAllocVec(size + 2, MEMF_CHIP); //Todo other number of bitplanes; (A13) +2: the shifted blit reads a word past the last row
   if( !tmpbuffer)
   {
     KPrintF("CstLoadBackDrop: Cannot allocate Memory for tmpbuffer");
   }
-  UWORD *tmpmask = CstAllocVec(sizeplane, MEMF_CHIP);
+  UWORD *tmpmask = CstAllocVec(sizeplane + 2, MEMF_CHIP);
   if( !tmpmask)
   {
     KPrintF("CstLoadBackDrop: Cannot allocate Memory for tmpmask");
@@ -2008,9 +2302,15 @@ void CstLoadBackdrop( BPTR fp, int x, int y, int loadpalette) {
   //Writing to Framebuffer
   volatile struct Custom *custom = (struct Custom*)0xdff000;
 
-  ULONG backdropcursor = (ULONG) CstBackDrop;
-  UWORD offset = widthbytesbackdrop*y + x / 8;
-  backdropcursor += offset;
+  /* (A13) The layer goes to the bitmap's x + CSTORIGIN, which is not a word edge: the blitter shifts the mask (A) and the planes (B)
+     right by (x + 8) mod 16 (8 for a layer on the picture's 16-pixel grid) and writes a word more than the layer has, for what the
+     shift pushes out of its last word. For that word the sources read on into the next row (their modulos -2); the last word mask
+     clears A's word there, so the screen (C) stays where it is, and the cleared word is what the next row's first word gets
+     shifted in. */
+  int bx = x + CSTORIGIN;
+  int shift = bx & 15;
+  UWORD blitwords = widthwordslayer + (shift ? 1 : 0);
+  ULONG backdropcursor = (ULONG) CstBackDrop + CSTROW * y + (bx >> 4) * 2;
 
  	// (quiet) KPrintF("CstLoadBackDrop: Starting Blit");
 
@@ -2018,13 +2318,13 @@ void CstLoadBackdrop( BPTR fp, int x, int y, int loadpalette) {
   WaitBlit();
 
   custom->bltafwm = 0xffff;
-  custom->bltalwm = 0xffff;
-  custom->bltamod = 0;
-  custom->bltbmod = 0;
-  custom->bltcmod = widthbytesbackdrop - widthbyteslayer;
-  custom->bltdmod = widthbytesbackdrop - widthbyteslayer;
-  custom->bltcon0 = 0xfca;
-  custom->bltcon1 = 0;
+  custom->bltalwm = shift ? 0 : 0xffff;
+  custom->bltamod = shift ? -2 : 0;
+  custom->bltbmod = shift ? -2 : 0;
+  custom->bltcmod = CSTROW - blitwords * 2;
+  custom->bltdmod = CSTROW - blitwords * 2;
+  custom->bltcon0 = 0xfca | (shift << 12);
+  custom->bltcon1 = shift << 12;
 
   ULONG tmpbuffercursor = (ULONG) tmpbuffer;
   for(int i=0;i<5;i++) //Todo other number of bitplanes
@@ -2034,7 +2334,7 @@ void CstLoadBackdrop( BPTR fp, int x, int y, int loadpalette) {
     custom->bltbpt = (APTR) tmpbuffercursor;
     custom->bltcpt = (APTR)backdropcursor;
     custom->bltdpt = (APTR) backdropcursor;
-    custom->bltsize = (height<<6)+widthwordslayer;
+    custom->bltsize = (height<<6)+blitwords;
     tmpbuffercursor += sizeplane;
     backdropcursor += CstBackdropSizePlane;
   }
@@ -2056,7 +2356,7 @@ void CstLoadBackdrop( BPTR fp, int x, int y, int loadpalette) {
   CstCleanupQueueDrawBuffer->x = 0;
   CstCleanupQueueDrawBuffer->y = 0;
   CstCleanupQueueDrawBuffer->person = NULL;
-  CstCleanupQueueDrawBuffer->widthinwords = winWidth/16;
+  CstCleanupQueueDrawBuffer->widthinwords = CSTROWWORDS;
   CstCleanupQueueDrawBuffer->height = winHeight;
   CstCleanupQueueDrawBuffer->startxinbytes = 0;
   CstCleanupQueueDrawBuffer->starty = 0;
@@ -2067,7 +2367,7 @@ void CstLoadBackdrop( BPTR fp, int x, int y, int loadpalette) {
   CstCleanupQueueViewBuffer->x = 0;
   CstCleanupQueueViewBuffer->y = 0;
   CstCleanupQueueViewBuffer->person = NULL;
-  CstCleanupQueueViewBuffer->widthinwords = winWidth/16;
+  CstCleanupQueueViewBuffer->widthinwords = CSTROWWORDS;
   CstCleanupQueueViewBuffer->height = winHeight;
   CstCleanupQueueViewBuffer->startxinbytes = 0;
   CstCleanupQueueViewBuffer->starty = 0;
@@ -2115,6 +2415,9 @@ void CstPasteChar( struct sprite *single, WORD x, WORD y)
   if( x >= (int) winWidth) {
     return;
   }
+  /* (A13) From here on in the bitmap's x (the picture's + CSTORIGIN) and its 21-word rows: a glyph is clipped at the bitmap's edges,
+     which are 8 pixels outside the picture's (the columns between are not shown). */
+  int bx = x + CSTORIGIN;
 
   blitwidth = single->width/16;
   if(blitwidth == 0) blitwidth = 1;
@@ -2144,8 +2447,8 @@ void CstPasteChar( struct sprite *single, WORD x, WORD y)
 
   int firstword; //First word of a row that the blit writes (-1: it starts one word left of the screen)
 
-  if( x < 0) { //Leftmost part outside screen
-    if(x + single->width < 0) {
+  if( bx < 0) { //Leftmost part outside screen
+    if(bx + single->width < 0) {
       KPrintF("CstScaleSprite: Sprite not on screen nothing to do");
       return;
 
@@ -2153,30 +2456,30 @@ void CstPasteChar( struct sprite *single, WORD x, WORD y)
 
     extrawords = 1;
 
-    cutwordssource = (x*-1)/16;
-    cutmaskpixel = (x*-1)%16;
+    cutwordssource = (bx*-1)/16;
+    cutmaskpixel = (bx*-1)%16;
     bltalwm = 0; //Last Word of this channel almost masked out
     bltapt = ((ULONG) single->data)+cutwordssource*2+ystartsrc*single->width/8;
-    bltcpt = ((ULONG) destination) + ystartdst*winWidth/8 - 2;
-    bltdpt = ((ULONG) destination) + ystartdst*winWidth/8 - 2;
+    bltcpt = ((ULONG) destination) + ystartdst*CSTROW - 2;
+    bltdpt = ((ULONG) destination) + ystartdst*CSTROW - 2;
     bltcon0 = ((16-cutmaskpixel) << 12);
     firstword = -1;
-  } else if(x + single->width > (int) winWidth) { //Rightmost part outside screen
+  } else if(bx + single->width > CSTBITMAPWIDTH) { //Rightmost part outside screen
 
-    if(x - single->width > (int) winWidth)
+    if(bx - single->width > CSTBITMAPWIDTH)
     {
       KPrintF("CstScaleSprite: Sprite not on screen nothing to do");
       return;
     }
     extrawords = 0; //Shifted out part of source outside screen. No need to blit this
-    cutwordssource = (x+single->width - winWidth)/16;
+    cutwordssource = (bx+single->width - CSTBITMAPWIDTH)/16;
     cutmaskpixel = 0;
     bltalwm = 0xffff; //Last word contains source data to be blit
     bltapt = (ULONG) single->data+ystartsrc*single->width/8;
-    bltcpt = ((ULONG) destination) + ystartdst*winWidth/8 + (x/16)*2;
-    bltdpt = ((ULONG) destination) + ystartdst*winWidth/8 + (x/16)*2;
+    bltcpt = ((ULONG) destination) + ystartdst*CSTROW + (bx/16)*2;
+    bltdpt = ((ULONG) destination) + ystartdst*CSTROW + (bx/16)*2;
     bltcon0 = ((single->width%16) << 12);
-    firstword = x/16;
+    firstword = bx/16;
   } else { //Whole Sprite on Screen
 
     extrawords = 1;
@@ -2184,10 +2487,10 @@ void CstPasteChar( struct sprite *single, WORD x, WORD y)
     cutmaskpixel = 0;
     bltalwm = 0; //Last Word of this channel almost masked out
     bltapt = (ULONG) single->data+ystartsrc*(single->width/16)*2;
-    bltcpt = ((ULONG) destination) + ystartdst*winWidth/8 + (x/16)*2;
-    bltdpt = ((ULONG) destination) + ystartdst*winWidth/8 + (x/16)*2;
-    bltcon0 = ((x%16) << 12);
-    firstword = x/16;
+    bltcpt = ((ULONG) destination) + ystartdst*CSTROW + (bx/16)*2;
+    bltdpt = ((ULONG) destination) + ystartdst*CSTROW + (bx/16)*2;
+    bltcon0 = ((bx%16) << 12);
+    firstword = bx/16;
   }
 
   /* The paste changes the backdrop, so both screen buffers must get the new pixels, and the clean-up rectangle must hold every word
@@ -2203,8 +2506,8 @@ void CstPasteChar( struct sprite *single, WORD x, WORD y)
     area.words += area.firstword;
     area.firstword = 0;
   }
-  if( area.firstword + area.words > (int) (winWidth / 16)) {
-    area.words = winWidth / 16 - area.firstword;
+  if( area.firstword + area.words > CSTROWWORDS) {
+    area.words = CSTROWWORDS - area.firstword;
   }
   area.y = ystartdst;
   area.rows = blitheight;
@@ -2214,8 +2517,8 @@ void CstPasteChar( struct sprite *single, WORD x, WORD y)
 
   UWORD bltafwm = 0xffff >> cutmaskpixel;
   WORD bltamod = cutwordssource*2-(extrawords*2); //Jump to next line
-  WORD bltcmod = winWidth/8-blitwidth*2-extrawords*2+cutwordssource*2;
-  WORD bltdmod = winWidth/8-blitwidth*2-extrawords*2+cutwordssource*2;
+  WORD bltcmod = CSTROW-blitwidth*2-extrawords*2+cutwordssource*2;
+  WORD bltdmod = CSTROW-blitwidth*2-extrawords*2+cutwordssource*2;
 
   WaitBlit();
 
@@ -2225,7 +2528,7 @@ void CstPasteChar( struct sprite *single, WORD x, WORD y)
   custom->bltcmod = bltcmod;
   custom->bltdmod = bltdmod;
 
-  UWORD bltcptplus = winWidth/8*winHeight;
+  UWORD bltcptplus = CSTPLANE;
   UWORD tmp = textPaletteIndex;
 
   UWORD minterm;
@@ -2308,17 +2611,17 @@ void CstRestoreScreen()
     /*if( CstCleanupQueueDrawBuffer->person && CstCleanupQueueDrawBuffer->person->samePosCount < 3
       || CstCleanupQueueDrawBuffer->person == NULL)
     {*/
-      custom->bltamod = winWidth/8-CstCleanupQueueDrawBuffer->widthinwords*2;
-      custom->bltdmod = winWidth/8-CstCleanupQueueDrawBuffer->widthinwords*2;
-      ULONG bltapt = ((ULONG) CstBackDrop) + CstCleanupQueueDrawBuffer->starty*winWidth/8 + CstCleanupQueueDrawBuffer->startxinbytes;
-      ULONG bltdpt = ((ULONG) CstDrawBuffer) + CstCleanupQueueDrawBuffer->starty*winWidth/8 + CstCleanupQueueDrawBuffer->startxinbytes;
+      custom->bltamod = CSTROW-CstCleanupQueueDrawBuffer->widthinwords*2;
+      custom->bltdmod = CSTROW-CstCleanupQueueDrawBuffer->widthinwords*2;
+      ULONG bltapt = ((ULONG) CstBackDrop) + CstCleanupQueueDrawBuffer->starty*CSTROW + CstCleanupQueueDrawBuffer->startxinbytes;
+      ULONG bltdpt = ((ULONG) CstDrawBuffer) + CstCleanupQueueDrawBuffer->starty*CSTROW + CstCleanupQueueDrawBuffer->startxinbytes;
       for(int i=0;i<5;i++) //ToDo other numbers of Bitplanes
       {
         custom->bltapt = (APTR) bltapt;
         custom->bltdpt = (APTR) bltdpt;
         custom->bltsize = (CstCleanupQueueDrawBuffer->height << 6) + CstCleanupQueueDrawBuffer->widthinwords;
-        bltapt += winWidth/8*winHeight;
-        bltdpt += winWidth/8*winHeight;
+        bltapt += CSTPLANE;
+        bltdpt += CSTPLANE;
         WaitBlit();
       }
     //}
@@ -2339,7 +2642,7 @@ void CstRestoreScreen()
 #pragma GCC optimize ("Ofast")
 #define CSTINLINE static inline __attribute__((always_inline))
 
-#define CSTSCREENWORDS 20   /* winWidth / 16 */
+#define CSTSCREENWORDS CSTROWWORDS   /* (A13) the bitmap's words in a row: 21, the picture 8 pixels in */
 
 /* Where a sprite lands on the screen, clipped: the part of it that has a pixel on the screen. A sprite is `words` words wide
    (a multiple of 16 pixels), and x, y, its top left corner on the screen, may lie off the screen on every side. */
@@ -2411,8 +2714,9 @@ CSTINLINE BOOL CstPlaceSprite( struct CstPlacement *place, struct sprite *single
 CSTINLINE void CstBlitSprite( struct sprite *single, UBYTE *mask, struct CstPlacement *place, UWORD *destination)
 {
   volatile struct Custom *custom = (struct Custom*)0xdff000;
-  int shift = place->x & 15;
-  int firstscreenword = (place->x >> 4) + place->firstword;   /* -1 when the first word starts off the left edge */
+  int bx = place->x + CSTORIGIN;                              /* (A13) the bitmap's x: the placement is the picture's */
+  int shift = bx & 15;
+  int firstscreenword = (bx >> 4) + place->firstword;         /* -1 when the first word starts off the bitmap's left edge */
   int words = place->lastword - place->firstword + 1;
   int written = words + (shift ? 1 : 0);
   if( firstscreenword + written > CSTSCREENWORDS) written = CSTSCREENWORDS - firstscreenword;
@@ -2423,10 +2727,10 @@ CSTINLINE void CstBlitSprite( struct sprite *single, UBYTE *mask, struct CstPlac
                                                                    come in at the start of the next row */
   LONG sourcerow = place->words * 2;
   LONG sourceoffset = place->firstrow * sourcerow + place->firstword * 2;
-  LONG screenrow = winWidth / 8;
+  LONG screenrow = CSTROW;
   LONG screenoffset = (place->y + place->firstrow) * screenrow + firstscreenword * 2;
   ULONG sourceplane = sourcerow * single->height;
-  ULONG screenplane = screenrow * winHeight;
+  ULONG screenplane = CSTPLANE;
   UWORD size = ((place->endrow - place->firstrow) << 6) | written;
 
   ULONG bltapt = (ULONG) mask + sourceoffset;
@@ -2459,8 +2763,9 @@ CSTINLINE void CstBlitSprite( struct sprite *single, UBYTE *mask, struct CstPlac
    the next frame is drawn into this buffer. A paste into the backdrop changes both buffers, so it is queued for both. */
 CSTINLINE void CstQueueCleanup( struct onScreenPerson *person, struct CstPlacement *place, BOOL bothbuffers)
 {
-  int firstscreenword = (place->x >> 4) + place->firstword;
-  int lastscreenword = firstscreenword + place->lastword - place->firstword + ((place->x & 15) ? 1 : 0);
+  int bx = place->x + CSTORIGIN;          /* (A13) the bitmap's x */
+  int firstscreenword = (bx >> 4) + place->firstword;
+  int lastscreenword = firstscreenword + place->lastword - place->firstword + ((bx & 15) ? 1 : 0);
   if( firstscreenword < 0) firstscreenword = 0;
   if( lastscreenword > CSTSCREENWORDS - 1) lastscreenword = CSTSCREENWORDS - 1;
 
@@ -2599,13 +2904,13 @@ static void CstDirtyCheck()
 {
   if( !CstCheckArmed) return;
   if( !CstCheckBase) {
-    CstCheckBase = CstAllocVec( CstBackdropSize + 2 * (winWidth / 8), MEMF_CHIP);
+    CstCheckBase = CstAllocVec( CstBackdropSize + 2 * CSTROW, MEMF_CHIP);
     if( !CstCheckBase) {
       KPrintF("DCHK: no memory for the spare buffer");
       return;
     }
   }
-  UWORD *fresh = (UWORD *) (CstCheckBase + winWidth / 8);       /* (a row of border on both sides, as the screen buffers have) */
+  UWORD *fresh = (UWORD *) (CstCheckBase + CSTROW);       /* (a row of border on both sides, as the screen buffers have) */
   ULONG *to = (ULONG *) fresh;
   ULONG *from = (ULONG *) CstBackDrop;
   for(int i=0; i<CstBackdropSize / 4; i++) *to++ = *from++;
@@ -2627,8 +2932,8 @@ static void CstDirtyCheck()
       ULONG at = (ULONG) i * 4;
       int plane = at / CstBackdropSizePlane;
       int inplane = at % CstBackdropSizePlane;
-      int row = inplane / (winWidth / 8);
-      int word = (inplane % (winWidth / 8)) / 2;
+      int row = inplane / CSTROW;
+      int word = (inplane % CSTROW) / 2;
       if( firstplane < 0) {
         firstplane = plane;
         firstdrawn = drawn[i];
@@ -2849,6 +3154,45 @@ void CstSetCl(UWORD *copperlist)
   custom->cop1lc = (ULONG) copperlist;
 }
 
+#ifdef SWAPPROBE
+/* A probe build (-DSWAPPROBE, wiki/queries/graves-flash-late-swap.md): the beam's line at the points of the game loop's work after its frame
+   wait (main_sludge.c): 0 the wait over, 1 the swap done, 2 the fade tick done, 3 the splits and the shake's offsets done. The Copper reads
+   the bitplane and sprite pointers, the colours and the tail (a shake's jump) at the top of the frame, line 0, and a shake block's first
+   line of the hole at line 51: a swap that ends after line 0 leaves the buffer that the next pass draws on the screen for a frame, and its
+   writes can meet the Copper's reads of the same words; the work must be done before line 51. A line is logged for every late pass. */
+static ULONG CstProbeAt[4];
+static ULONG CstProbePasses = 0, CstProbeLate = 0, CstProbeLateWork = 0;
+static BOOL CstProbeBlocksLogged = FALSE;
+static ULONG CstProbeBeamLine() { return ((*(volatile ULONG *) 0xdff004) >> 8) & 0x1ff; }
+void CstProbeLine( int at) {
+  CstProbeAt[at] = CstProbeBeamLine();
+  if( at < 3) return;
+  CstProbePasses++;
+  BOOL late = CstProbeAt[1] < 300;                                  /* the swap ended in the next frame */
+  BOOL lateWork = CstProbeAt[3] < 300 && CstProbeAt[3] >= 40;      /* the work after the swap came near the hole's first line */
+  if( late) CstProbeLate++;
+  if( lateWork) CstProbeLateWork++;
+  if( late || lateWork)
+    KPrintF("SWAP: late (%ld swaps, %ld work) of %ld: wait %ld, swap %ld, tick %ld, splits %ld, shake %ld", (long) CstProbeLate,
+            (long) CstProbeLateWork, (long) CstProbePasses, (long) CstProbeAt[0], (long) CstProbeAt[1], (long) CstProbeAt[2],
+            (long) CstProbeAt[3], (long) (CstShakeTailJump != NULL));
+  if( CstProbePasses % 2500 == 0)
+    KPrintF("SWAP: %ld passes, %ld swaps late, %ld with the work past line 40", (long) CstProbePasses, (long) CstProbeLate, (long) CstProbeLateWork);
+  if( !CstProbeBlocksLogged && CstShakeBlock[0]) {
+    CstProbeBlocksLogged = TRUE;
+    KPrintF("SWAP: buffers $%lx $%lx, shake blocks $%lx $%lx, list $%lx", (ULONG) CstViewBuffer, (ULONG) CstDrawBuffer,
+            (ULONG) CstShakeBlock[0], (ULONG) CstShakeBlock[1], (ULONG) CstCopperList);
+  }
+}
+#endif
+
+/* The buffer drawn in this pass goes on the screen: the Copper list's bitplane pointers, the persons' and a particle effect's sprite
+   pointers and a shake's jump. Called by the game loop right after its wait for the end of the frame, before anything else (main_sludge.c):
+   the Copper reads these words at the top of the next frame (line 0), about 12 lines later, and the work that follows the swap (the fade's
+   colours, the splits, the shake's offsets) can take 20 lines while a fade runs and the picture shakes. Called at the start of the next pass
+   (sludgeDisplay) until 2026-12-07, the swap was written at lines 5 to 9 of the next frame in 134 of the 150 passes of the Graves' white
+   wash: the screen showed the buffer that the pass was drawing into, and a write that met the Copper's read of a pointer pair (a word of the
+   old address and one of the new) could send a plane, a sprite or the Copper's jump into the shake block anywhere. */
 void CstSwapBuffer( ) {
   ULONG *tmp;
   tmp = CstViewBuffer;
@@ -2870,28 +3214,28 @@ void CstSwapBuffer( ) {
   copword[CSTBPL1LOW] = lowword;
   copword[CSTBPL1HIGH] = highword;
 
-  ptr +=  40*256;
+  ptr +=  CSTPLANE;
   highword = ptr >> 16;
   lowword = ptr & 0xffff;
 
   copword[CSTBPL2LOW] = lowword;
   copword[CSTBPL2HIGH] = highword;
 
-  ptr +=  40*256;
+  ptr +=  CSTPLANE;
   highword = ptr >> 16;
   lowword = ptr & 0xffff;
 
   copword[CSTBPL3LOW] = lowword;
   copword[CSTBPL3HIGH] = highword;
 
-  ptr +=  40*256;
+  ptr +=  CSTPLANE;
   highword = ptr >> 16;
   lowword = ptr & 0xffff;
 
   copword[CSTBPL4LOW] = lowword;
   copword[CSTBPL4HIGH] = highword;
 
-  ptr +=  40*256;
+  ptr +=  CSTPLANE;
   highword = ptr >> 16;
   lowword = ptr & 0xffff;
 
@@ -2900,6 +3244,7 @@ void CstSwapBuffer( ) {
 
   CstHwSpriteSwap();    /* the sprites of the persons go to the screen with the picture they were drawn for (custom_hwsprite.c) */
   CstParticlesSwap();   /* (A11) and a particle effect's sprites with theirs */
+  CstShakeSwap();       /* (A13) and a shake's block with its offset */
 }
 
 BOOL CstReserveBackdrop(int width, int height) {
@@ -2907,15 +3252,21 @@ BOOL CstReserveBackdrop(int width, int height) {
   KPrintF("CstReserveBackdrop: Begin");
   KPrintF("CHIP: %ld bytes free at the start", (long) AvailMem( MEMF_CHIP));
 
-  width = width / 8;
-
-  if( width < 40)
+  if( width < 320)
   {
     KPrintF("CstReserveBackdrop: Screens smaller than 320px not supported.");
     return FALSE;
   }
+  if( width != 320 || height != CSTROWS) {
+    KPrintF("CstReserveBackdrop: a scene of %ld x %ld: the screen is 320 x 256 (CSTROW, CSTROWS)", (long) width, (long) height);
+  }
   KPrintF("CstReserveBackdrop: Screen Okay");
 
+  /* (A13) The buffers' and the backdrop's rows are 42 bytes, the picture 8 pixels in (CSTROW, CSTORIGIN): the drawing code has
+     always had a 320 x 256 screen in it (winWidth, winHeight), so the layout is fixed here too. */
+  width = CSTROW;
+  CstShakeForgetBuffers();
+  height = CSTROWS;
   CstCopperList = CstCreateCopperlist( width);
   KPrintF("CstReserveBackdrop: Copperlist created");
   CstBackdropSizePlane = width*height;
@@ -2953,15 +3304,27 @@ BOOL CstReserveBackdrop(int width, int height) {
   }
   KPrintF("CstReserveBackdrop: ViewBuffer reserved");
 
-  CstDrawBuffer += width/4; //divide with 4 because pointer is ulong
+  /* (A13) Both buffers cleared, borders included: the list shows the view buffer from now on, before the first room is drawn into
+     it, and the room's fade-in darkens registers 0-15 only, so what the chip RAM held there showed through in 16-31 (stripes on the
+     black before the Fork's fade-in, a4 fork-explore; the 42-byte rows had moved the buffers onto memory that was not zero). */
+  for(int b=0;b<2;b++)
+  {
+    cursor = b ? CstViewBuffer : CstDrawBuffer;
+    for(int i=0;i<(CstBackdropSize+width*2)/4;i++)
+    {
+      *cursor++ = 0;
+    }
+  }
+
+  CstDrawBuffer = (ULONG *) ((UBYTE *) CstDrawBuffer + width); //a row of border before the picture (CstFreeBuffer frees from there)
   CstForgetSignatures();
-  CstViewBuffer += width/4; //divide with 4 because pointer is ulong
+  CstViewBuffer = (ULONG *) ((UBYTE *) CstViewBuffer + width);
 
   CstZBufferResult = CstAllocVec( CSTMAXWIDTHSPRITE/8*CSTMAXHEIGHTSPRITE,MEMF_CHIP);
   CstZBufferWork = CstAllocVec( (CSTMAXWIDTHSPRITE/8+2)*CSTMAXHEIGHTSPRITE,MEMF_CHIP);
 
 #ifdef EMULATOR
-  debug_register_bitmap(CstBackDrop, "CstBackDrop.bpl", 320, 256, 5, 0);
+  debug_register_bitmap(CstBackDrop, "CstBackDrop.bpl", CSTBITMAPWIDTH, CSTROWS, 5, 0);
   debug_register_bitmap(CstDrawBuffer, "drawbuffer.bpl", width*8, height, 5, 0);
   debug_register_bitmap(CstViewBuffer, "viewbuffer.bpl", width*8, height, 5, 0);
 #endif
@@ -2985,13 +3348,13 @@ BOOL CstReserveBackdrop(int width, int height) {
 void CstUnfreeze() {
   KPrintF("CstUnfreeze: Unfreezing Background Started\n");
 
-  UWORD size = winWidth/8*winHeight*5;
+  UWORD size = CstBackdropSize;
 
   //Writing to Framebuffer
   volatile struct Custom *custom = (struct Custom*)0xdff000;
 
 #ifdef EMULATOR
-  debug_register_bitmap(CstBackDropBackup, "BackDropBackup", winWidth, winHeight, 5, 0);
+  debug_register_bitmap(CstBackDropBackup, "BackDropBackup", CSTBITMAPWIDTH, winHeight, 5, 0);
 #endif
 
   if(!CstBackDrop) {
@@ -3026,7 +3389,7 @@ void CstUnfreeze() {
   CstCleanupQueueDrawBuffer->x = 0;
   CstCleanupQueueDrawBuffer->y = 0;
   CstCleanupQueueDrawBuffer->person = NULL;
-  CstCleanupQueueDrawBuffer->widthinwords = winWidth/16;
+  CstCleanupQueueDrawBuffer->widthinwords = CSTROWWORDS;
   CstCleanupQueueDrawBuffer->height = winHeight;
   CstCleanupQueueDrawBuffer->startxinbytes = 0;
   CstCleanupQueueDrawBuffer->starty = 0;
@@ -3046,7 +3409,7 @@ void CstUnfreeze() {
   KPrintF("CstUnfreeze: Setting CstCleanupQueueViewBuffer person property\n");
   CstCleanupQueueViewBuffer->person = NULL;
   KPrintF("CstUnfreeze: Setting CstCleanupQueueViewBuffer widthinwords property\n");
-  CstCleanupQueueViewBuffer->widthinwords = winWidth/16;
+  CstCleanupQueueViewBuffer->widthinwords = CSTROWWORDS;
   KPrintF("CstUnfreeze: Setting CstCleanupQueueViewBuffer height property\n");
   CstCleanupQueueViewBuffer->height = winHeight;
   KPrintF("CstUnfreeze: Setting CstCleanupQueueViewBuffer startxinbytes property\n");
@@ -3066,7 +3429,7 @@ void CstUnfreeze() {
 
 void CstSaveSnapshot(BPTR fp) {
     KPrintF("CstSaveSnapshot: Saving snapshot\n");
-    UWORD size = winWidth/8*winHeight*5;
+    UWORD size = CstBackdropSize;
 
     if (CstPalette) {
         FWrite(fp, CstPalette, 2, 32);
@@ -3081,7 +3444,7 @@ void CstSaveSnapshot(BPTR fp) {
 
 BOOL CstRestoreSnapshot(BPTR fp) {
     KPrintF("CstRestoreSnapshot: Restoring snapshot\n");
-    UWORD size = winWidth/8*winHeight*5;
+    UWORD size = CstBackdropSize;
 
     if (CstPalette) {
         FRead(fp, CstPalette, 2, 32);
@@ -3100,7 +3463,7 @@ BOOL CstRestoreSnapshot(BPTR fp) {
     CstCleanupQueueDrawBuffer->x = 0;
     CstCleanupQueueDrawBuffer->y = 0;
     CstCleanupQueueDrawBuffer->person = NULL;
-    CstCleanupQueueDrawBuffer->widthinwords = winWidth/16;
+    CstCleanupQueueDrawBuffer->widthinwords = CSTROWWORDS;
     CstCleanupQueueDrawBuffer->height = winHeight;
     CstCleanupQueueDrawBuffer->startxinbytes = 0;
     CstCleanupQueueDrawBuffer->starty = 0;
@@ -3112,7 +3475,7 @@ BOOL CstRestoreSnapshot(BPTR fp) {
     CstCleanupQueueViewBuffer->x = 0;
     CstCleanupQueueViewBuffer->y = 0;
     CstCleanupQueueViewBuffer->person = NULL;
-    CstCleanupQueueViewBuffer->widthinwords = winWidth/16;
+    CstCleanupQueueViewBuffer->widthinwords = CSTROWWORDS;
     CstCleanupQueueViewBuffer->height = winHeight;
     CstCleanupQueueViewBuffer->startxinbytes = 0;
     CstCleanupQueueViewBuffer->starty = 0;

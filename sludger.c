@@ -1072,7 +1072,8 @@ void saveHandlers (BPTR fp) {
 
 void sludgeDisplay () {
   	volatile struct Custom *custom = (struct Custom*)0xdff000;
-	CstSwapBuffer();
+	// (the swap of the buffers is the game loop's, right after its wait for the end of the frame: main_sludge.c)
+	CstShakePass();		// (A13) the camera shake's offset for the buffer drawn now (its persons' sprites are placed with it)
 	CstParticlesPass();	// (A11) the buffer to draw loses last time's particles, before anything is put back into it
 	CstBuildScaledSprites();
     if( varfadeOut) CstFadeOut();
@@ -1080,6 +1081,7 @@ void sludgeDisplay () {
 	CstFadeTableLog();	// (A12) the line of a table fade that has ended
 	displayCursor();
 	drawPeople();		// works out the persons' pictures and places, and records the ones the blitter draws (A7.1)
+	CstHwSpriteEnd();	// (A13) the persons' hardware sprites get their channels (shared when there are more than five)
 	CstRestoreScreen();	// puts the backdrop back under last time's persons, unless nothing changed
 	CstDrawPeople();	// blits the recorded persons
 	CstParticlesDraw();	// (A11) a particle effect's squares, in front of everything

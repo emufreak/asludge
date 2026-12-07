@@ -152,6 +152,7 @@ int main_sludge(int argc, char *argv[])
 	weAreDoneSoQuit = 0;
 	//WaitVbl();
 	FrameCounter = 0;
+	CstSwapBuffer ();	// the Copper list points at a screen buffer from the first frame on (the template has no bitplane pointers)
 
 	while ( !weAreDoneSoQuit ) {
 		//custom->color[0] = 0xf00;
@@ -191,8 +192,22 @@ int main_sludge(int argc, char *argv[])
 			vpos=*(volatile ULONG*)0xDFF004;
 			vpos&=0x1ff00;
 		}
+#ifdef SWAPPROBE
+		CstProbeLine (0);
+#endif
+		CstSwapBuffer ();	// the buffer drawn in this pass goes on the screen. First: the Copper reads its bitplane and sprite pointers and the
+					// shake's jump at the top of the next frame (line 0), and the work below can take 20 lines (custom.c CstSwapBuffer)
+#ifdef SWAPPROBE
+		CstProbeLine (1);
+#endif
 		CstFadeTableTick ();	// (A12) a table fade's colour words for the next frame, while the Copper is done with its list (custom.c)
+#ifdef SWAPPROBE
+		CstProbeLine (2);
+#endif
 		CstApplySplits ();   // the Copper splits that changed in this pass are written now, with the Copper done with its list (custom.c)
+#ifdef SWAPPROBE
+		CstProbeLine (3);
+#endif
 
 		PROF_LEAVE ();
 		FrameCounter = 0;
