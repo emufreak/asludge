@@ -74,6 +74,8 @@ struct CleanupQueue *CstCleanupQueueDrawBuffer = NULL;
 UWORD *CstClColor;
 UWORD CstFrameCounter = 0;
 ULONG CstPassesDrawn = 0, CstPassesSkipped = 0;     /* A7.1: the passes that blitted persons, and those that left the draw buffer alone */
+ULONG CstPassesPartly = 0, CstPersonsBlitted = 0, CstPersonsRecorded = 0;
+ULONG CstPersonsCut = 0;        /* (A7.6) blits of an unchanged person cut to a rectangle of the changed area */
 static void CstForgetSignatures();      /* A7.1, with the rest of it below */
 UWORD *CstPalette;
 UWORD *CstClCursor;
@@ -999,7 +1001,9 @@ static void CstForgetSavedAreas() {
 
 #define CSTSTATPASSES 100
 #define CSTFRAMELINES 313        /* raster lines in a PAL frame */
-#define CSTFRAMESTART 301        /* the game loop starts a pass at the Copper interrupt on this line */
+#define CSTFRAMESTART 300        /* the game loop starts a pass at the Copper interrupt on this line (CstEndFrame). Line 301 until 2026-12-07:
+                                    exec's dispatch brings the loop back about 190 colour clocks after the interrupt, so its beam test (lines
+                                    300 and 301, main_sludge.c) had a few dozen left and a miss cost a frame (defect 9, wiki/queries/cave-frame-rate.md) */
 
 /* To measure the game loop: after the work of a pass, note the raster line it ended on, and every 100 passes write one line to
    the log: the lines the work took on average and at most (a frame is 313 lines, 64 microseconds each) and the number of
@@ -1023,7 +1027,10 @@ void CstFrameStats( BOOL overran)
     KPrintF("FRAME: %ld passes, the work took %ld lines on average and %ld at most (of 313), %ld ran over a frame\n",
             (long) CSTSTATPASSES, (long) (total / (CSTSTATPASSES - overruns > 0 ? CSTSTATPASSES - overruns : 1)), (long) longest, (long) overruns);
     KPrintF("DRAW: persons blitted in %ld passes, the buffer left alone in %ld", (long) CstPassesDrawn, (long) CstPassesSkipped);
-    CstPassesDrawn = CstPassesSkipped = 0;
+    /* (A7.2; KPrintF formats into 128 bytes on the stack: a longer line overwrites the return address, so this is a line of its own) */
+    KPrintF("DRAWN: %ld passes in part, %ld of %ld persons blitted, %ld cut to the change", (long) CstPassesPartly, (long) CstPersonsBlitted,
+            (long) CstPersonsRecorded, (long) CstPersonsCut);
+    CstPassesDrawn = CstPassesSkipped = CstPassesPartly = CstPersonsBlitted = CstPersonsRecorded = CstPersonsCut = 0;
     KPrintF("CHIP: %ld bytes free, the largest block %ld", (long) AvailMem( MEMF_CHIP), (long) AvailMem( MEMF_CHIP | MEMF_LARGEST));
     {
       long threads = 0;     /* every running script thread costs the interpreter something in every pass, asleep or not (A5) */
@@ -1190,7 +1197,7 @@ static ULONG *CstBlankBelowPicture( ULONG *cl) {
 
 static ULONG *CstEndFrame( ULONG *cl) {
   *cl++ = 0xffdffffe;   /* wait for the end of line 255, so that the waits that follow may be below it */
-  *cl++ = 0x2d01ff00;   /* wait for line 301 ... */
+  *cl++ = ((ULONG) (CSTFRAMESTART & 0xff) << 24) | 0x0001ff00;   /* wait for line 300 ... */
   *cl++ = 0x9c8010;     /* ... and raise the Copper interrupt */
   *cl++ = 0xfffffffe;
   return cl;
@@ -1238,8 +1245,8 @@ void CstRefreshSplits() {
 }
 
 /* Called by the game loop after its wait for the end of the frame (raster line 300 or 301), the swap and the fade's tick. The Copper raises its
-   interrupt at line 301 (the last instruction but one of the list) and then stops at the end of the list until the next frame
-   starts, so from line 302 on nothing reads the tail and it can be written as a whole: 20 or 30 longs, a few microseconds, with
+   interrupt at line 300 (CSTFRAMESTART, the last instruction but one of the list; until 2026-12-07 line 301) and then stops at the end of the
+   list until the next frame starts, so from line 302 on nothing reads the tail and it can be written as a whole: 20 or 30 longs, a few microseconds, with
    the next frame's first instructions (the sprites, the colours) some lines away. */
 void CstApplySplits() {
   if( CstSplitsDirty) {
@@ -1365,14 +1372,14 @@ static ULONG CstShakeBackReads = 0;     /* timings whose end read the beam befor
 static LONG CstShakeLine0 = 999, CstShakeLine1 = -1;     /* the first and the last line a pass's offset writes started on */
 
 /* The time in colour clocks (227 a line, 0.28 us each), to time the shake's work for its log: the frames (VblankTicks) and the beam's
-   place counted from line 301, where the Copper's interrupt counts the frame (main.c, INTB_COPER), so that the two go up together.
+   place counted from line CSTFRAMESTART, where the Copper's interrupt counts the frame (main.c, INTB_COPER), so that the two go up together.
    A timing that ends before it starts is counted, not taken for a frame less a little. (With the beam alone the writes came out as
    20,018 us at the real speed in every shake; with the beam from line 0 a write that started at line 300, before the interrupt, got
    a frame too many.) */
 static ULONG CstShakeBeam() {
   ULONG ticks = VblankTicks;
   ULONG vh = *(volatile ULONG *) 0xdff004;
-  LONG at = (LONG) (((vh >> 8) & 0x1ff) * 227 + (vh & 0xff)) - 301 * 227;
+  LONG at = (LONG) (((vh >> 8) & 0x1ff) * 227 + (vh & 0xff)) - CSTFRAMESTART * 227;
   if( at < 0) at += 313 * 227;
   return ticks * (313 * 227) + (ULONG) at;
 }
@@ -2592,6 +2599,8 @@ void CstPasteChar( struct sprite *single, WORD x, WORD y)
 
 static BOOL CstPeopleUnchanged();       /* A7.1, below */
 static BOOL CstPeopleSkipped = FALSE;   /* this pass leaves the draw buffer as it is: no restore, and CstDrawPeople draws nothing */
+static BOOL CstPeoplePartly();          /* A7.2, below */
+static BOOL CstPeoplePartial = FALSE;   /* this pass restores and draws only what changed: CstDrawPeople blits the persons marked in CstJobRedraw */
 #ifdef DIRTYCHECK
 static BOOL CstCheckArmed = FALSE;      /* a buffer is checked once the restore has had something to do: before the first backdrop it holds whatever the memory held */
 #endif
@@ -2602,6 +2611,7 @@ void CstRestoreScreen()
   //custom->color[0] = 0xf00;
   //struct CleanupQueue *cursor  = CstCleanupQueueDrawBuffer;
   CstPeopleSkipped = FALSE;
+  CstPeoplePartial = FALSE;
   if(!CstCleanupQueueDrawBuffer || !CstDrawBuffer) {
     return;
   }
@@ -2618,6 +2628,12 @@ void CstRestoreScreen()
      to draw: its queue holds only the rectangles of those persons, which stay for the pass after next. */
   if( CstPeopleUnchanged()) {
     CstPeopleSkipped = TRUE;
+    return;
+  }
+
+  /* A7.2: only the rectangles that changed are put back, and only the persons in them are drawn again (CstPeoplePartly). */
+  if( CstPeoplePartly()) {
+    CstPeoplePartial = TRUE;
     return;
   }
 
@@ -2679,6 +2695,7 @@ struct CstPlacement
 CSTINLINE BOOL CstPlaceSprite( struct CstPlacement *place, struct sprite *single, WORD x, WORD y);
 CSTINLINE UBYTE *CstSpriteMask( struct sprite *single, struct onScreenPerson *person, struct CstPlacement *place);
 CSTINLINE void CstBlitSprite( struct sprite *single, UBYTE *mask, struct CstPlacement *place, UWORD *destination);
+CSTINLINE void CstBlitSpriteCut( struct sprite *single, UBYTE *mask, struct CstPlacement *place, UWORD *destination, BOOL leftcut, BOOL rightcut);
 CSTINLINE void CstQueueCleanup( struct onScreenPerson *person, struct CstPlacement *place, BOOL bothbuffers);
 CSTINLINE void CstQueueCleanupRectangle( struct CleanupQueue **queue, struct onScreenPerson *person, struct CstPlacement *place, int firstscreenword, int lastscreenword);
 CSTINLINE int CstCharacterDepth( struct onScreenPerson *person);
@@ -2735,15 +2752,23 @@ CSTINLINE BOOL CstPlaceSprite( struct CstPlacement *place, struct sprite *single
    word to the left of the screen when the sprite starts off the left edge (the mask keeps it from changing anything there). */
 CSTINLINE void CstBlitSprite( struct sprite *single, UBYTE *mask, struct CstPlacement *place, UWORD *destination)
 {
+  CstBlitSpriteCut( single, mask, place, destination, FALSE, FALSE);
+}
+
+/* (A7.6) The same, cut at a word of the bitmap inside the sprite as at the screen's edges: `leftcut`, the first word written is left
+   alone (only the bits that the shift carries out of it into the next word are drawn); `rightcut`, the extra word is not written
+   (CstCutPlacement says which; both only with a shift). */
+CSTINLINE void CstBlitSpriteCut( struct sprite *single, UBYTE *mask, struct CstPlacement *place, UWORD *destination, BOOL leftcut, BOOL rightcut)
+{
   volatile struct Custom *custom = (struct Custom*)0xdff000;
   int bx = place->x + CSTORIGIN;                              /* (A13) the bitmap's x: the placement is the picture's */
   int shift = bx & 15;
   int firstscreenword = (bx >> 4) + place->firstword;         /* -1 when the first word starts off the bitmap's left edge */
   int words = place->lastword - place->firstword + 1;
-  int written = words + (shift ? 1 : 0);
+  int written = words + (shift && !rightcut ? 1 : 0);
   if( firstscreenword + written > CSTSCREENWORDS) written = CSTSCREENWORDS - firstscreenword;
 
-  UWORD firstwordmask = firstscreenword < 0 ? 0xffff >> (16 - shift) : 0xffff;   /* the pixels left of the screen */
+  UWORD firstwordmask = firstscreenword < 0 || leftcut ? 0xffff >> (16 - shift) : 0xffff;   /* the pixels left of the screen, or of the cut */
   UWORD lastwordmask = written > words ? 0 : 0xffff << shift;   /* the extra word has no pixels of its own; if it is left out, the bits
                                                                    the shift would push out of the last word are cleared, or they would
                                                                    come in at the start of the next row */
@@ -2836,6 +2861,7 @@ struct CstJob
 struct CstSigEntry
 {
   struct sprite *single;
+  struct onScreenPerson *person;  /* (A7.2) whose picture it was: a person's rectangle in the clean-up queue is found by it */
   WORD x, y;
   WORD depth;
   UWORD extra;
@@ -2911,6 +2937,237 @@ static BOOL CstPeopleUnchanged()
     if( was->single != job->single || was->x != job->place.x || was->y != job->place.y || was->depth != job->depth || was->extra != job->extra) {
       return FALSE;
     }
+  }
+  return TRUE;
+}
+
+/* ---- A7.2: only what changed is restored and drawn again ---------------------------------------------------------------------- */
+
+/* A7.1 draws everything again when anything has changed: in the Cave the water's picture changes every few frames, and each change
+   redrew Pen, Tani, the Golen and Witt in both buffers, more than a frame's work (the capture scene at 25 to 38 passes a second). Here a
+   person is drawn again only if it changed, or if something that is put back or drawn again meets its rectangle (plan 12.2, the
+   changed-area rule):
+   1. A person is unchanged if the draw buffer's signature has it (the same person) with the same picture, place, depth and flags, and the
+      unchanged persons come in the same order as there. Anything else (a person without a record, two pictures of one person, the
+      z-buffer or a bank changed, too many persons, no valid signature) draws everything, as A7.1 does.
+   2. The changed area is every rectangle of the draw buffer's clean-up queue except those of the unchanged persons (the backdrop's
+      changes, the old places of the changed persons and of those that are gone) and the new rectangle of every changed person.
+   3. An unchanged person whose rectangle meets the changed area is drawn again too, and its rectangle joins the area; again until no
+      more join. A person drawn later that overlaps one drawn again is drawn again after it, and one drawn earlier is put back under it.
+   4. The rectangles of the changed area that are in the queue are put back from the backdrop and leave it; the unchanged persons' stay
+      for the next time. CstDrawPeople blits the marked persons in the recorded order and queues their new rectangles.
+   5. (A7.6, 2026-12-07) If the changed area is at most CSTMAXDAMAGE rectangles once those that meet are merged, step 3 is not taken: a changed
+      person is drawn whole, and an unchanged one only inside each of the rectangles it meets (cut at their words and rows), in the recorded
+      order, and its rectangle stays in the queue. Everything that changed is inside the rectangles, and inside each of them every person that
+      touches it is drawn again in order, so the result is the full redraw's (the lit fire next to Tani: two words by twelve rows of her
+      instead of all of her, wiki/queries/cave-frame-rate.md).
+   Rectangles are compared in whole words of 16 pixels (what the restore copies) and rows. The check build (-DDIRTYCHECK) compares the
+   buffer with a full redraw after every pass, as for A7.1. */
+
+static UBYTE CstJobRedraw[CSTMAXJOBS];  /* the person of this job is drawn again in this pass */
+
+struct CstRect
+{
+  WORD x0, x1;                  /* the first and the last word of the bitmap's row */
+  WORD y0, y1;                  /* the first row, and the row after the last */
+};
+
+/* The rectangle that CstQueueCleanup queues for a person drawn at this place. */
+CSTINLINE void CstJobRect( struct CstPlacement *place, struct CstRect *r)
+{
+  int bx = place->x + CSTORIGIN;
+  int first = (bx >> 4) + place->firstword;
+  int last = first + place->lastword - place->firstword + ((bx & 15) ? 1 : 0);
+  if( first < 0) first = 0;
+  if( last > CSTSCREENWORDS - 1) last = CSTSCREENWORDS - 1;
+  r->x0 = first;
+  r->x1 = last;
+  r->y0 = place->y + place->firstrow;
+  r->y1 = place->y + place->endrow;
+}
+
+CSTINLINE BOOL CstRectsMeet( struct CstRect *a, struct CstRect *b)
+{
+  return a->x0 <= b->x1 && b->x0 <= a->x1 && a->y0 < b->y1 && b->y0 < a->y1;
+}
+
+CSTINLINE BOOL CstEntryMeets( struct CleanupQueue *e, struct CstRect *r)
+{
+  WORD x0 = e->startxinbytes >> 1;
+  WORD y0 = e->starty;
+  return x0 <= r->x1 && r->x0 <= x0 + (WORD) e->widthinwords - 1 && y0 < r->y1 && r->y0 < y0 + (WORD) e->height;
+}
+
+/* (A7.6) The changed area as a few rectangles: an unchanged person is drawn again only inside them (CstDrawPeople), and its own rectangle
+   stays in the queue. CstDamageCount 0: A7.2's way, the persons that meet the area drawn whole. */
+#define CSTMAXDAMAGE 16
+static struct CstRect CstDamage[CSTMAXDAMAGE];
+static int CstDamageCount = 0;
+
+/* The part of a person's placement inside a rectangle of the bitmap (words and rows), FALSE if there is none. With a shift a word of the
+   bitmap gets the bits of two words of the sprite: a cut on the left starts the blit a word early, at the sprite word whose low bits go
+   into the first word of the rectangle, and draws only those bits (leftcut); a cut on the right leaves the extra word out (rightcut). */
+CSTINLINE BOOL CstCutPlacement( struct CstPlacement *place, struct CstRect *r, struct CstPlacement *cut, BOOL *leftcut, BOOL *rightcut)
+{
+  struct CstRect own;
+  CstJobRect( place, &own);
+  int x0 = own.x0 > r->x0 ? own.x0 : r->x0;
+  int x1 = own.x1 < r->x1 ? own.x1 : r->x1;
+  int y0 = own.y0 > r->y0 ? own.y0 : r->y0;
+  int y1 = own.y1 < r->y1 ? own.y1 : r->y1;
+  if( x0 > x1 || y0 >= y1) return FALSE;
+  int bx = place->x + CSTORIGIN;
+  int base = bx >> 4;
+  int shift = bx & 15;
+  *cut = *place;
+  cut->firstrow = y0 - place->y;
+  cut->endrow = y1 - place->y;
+  *leftcut = FALSE;
+  *rightcut = FALSE;
+  if( x0 > base + place->firstword) {                               /* the rectangle starts right of the sprite's first word */
+    cut->firstword = x0 - base - (shift ? 1 : 0);
+    *leftcut = shift != 0;
+  }
+  if( x1 < base + place->lastword + (shift ? 1 : 0)) {              /* it ends left of the sprite's last word (or its extra word) */
+    cut->lastword = x1 - base;
+    *rightcut = shift != 0;
+  }
+  return TRUE;
+}
+
+/* Is this clean-up entry the rectangle of a person that stays as it is? */
+CSTINLINE BOOL CstEntryStays( struct CleanupQueue *e)
+{
+  if( !e->person) return FALSE;
+  for(int i=0; i<CstJobCount; i++) {
+    if( CstJobs[i].person == e->person) return !CstJobRedraw[i];
+  }
+  return FALSE;                 /* the person is gone */
+}
+
+/* Decide what this pass draws again and put the backdrop back under it; FALSE: draw everything (CstRestoreScreen goes on as before). */
+static BOOL CstPeoplePartly()
+{
+  struct CstSignature *sig = CstSigDraw;
+  struct CstRect rect[CSTMAXJOBS];
+#ifdef NOSKIP
+  return FALSE;
+#endif
+  if( !sig->valid || CstJobsLost || sig->picture != CstPictureVersion) {
+    return FALSE;
+  }
+  int last = -1;                /* the signature's place of the last unchanged person */
+  for(int i=0; i<CstJobCount; i++) {
+    struct CstJob *job = &CstJobs[i];
+    if( !job->person) return FALSE;
+    for(int j=0; j<i; j++) {
+      if( CstJobs[j].person == job->person) return FALSE;
+    }
+    CstJobRedraw[i] = 1;
+    for(int k=0; k<sig->count; k++) {
+      struct CstSigEntry *was = &sig->entry[k];
+      if( was->person != job->person) continue;
+      if( was->single == job->single && was->x == job->place.x && was->y == job->place.y && was->depth == job->depth && was->extra == job->extra) {
+        if( k < last) return FALSE;      /* the unchanged persons are drawn in another order */
+        last = k;
+        CstJobRedraw[i] = 0;
+      }
+      break;
+    }
+    CstJobRect( &job->place, &rect[i]);
+  }
+
+  /* A7.6: the changed area as rectangles (the queue's rectangles that go, the changed persons' new ones), those that meet merged into one;
+     if they are few, the unchanged persons stay in the queue and are drawn again only inside them. */
+  CstDamageCount = 0;
+  int n = 0;
+  for(struct CleanupQueue *e = CstCleanupQueueDrawBuffer; e && n <= CSTMAXDAMAGE; e = e->next) {
+    if( CstEntryStays( e)) continue;
+    if( n < CSTMAXDAMAGE) {
+      CstDamage[n].x0 = e->startxinbytes >> 1;
+      CstDamage[n].x1 = CstDamage[n].x0 + (WORD) e->widthinwords - 1;
+      CstDamage[n].y0 = e->starty;
+      CstDamage[n].y1 = e->starty + (WORD) e->height;
+    }
+    n++;
+  }
+  for(int i=0; i<CstJobCount && n <= CSTMAXDAMAGE; i++) {
+    if( !CstJobRedraw[i]) continue;
+    if( n < CSTMAXDAMAGE) CstDamage[n] = rect[i];
+    n++;
+  }
+  if( n <= CSTMAXDAMAGE) {
+    BOOL merged = TRUE;
+    while( merged) {
+      merged = FALSE;
+      for(int a=0; a<n && !merged; a++) {
+        for(int b=a+1; b<n; b++) {
+          if( !CstRectsMeet( &CstDamage[a], &CstDamage[b])) continue;
+          if( CstDamage[b].x0 < CstDamage[a].x0) CstDamage[a].x0 = CstDamage[b].x0;
+          if( CstDamage[b].x1 > CstDamage[a].x1) CstDamage[a].x1 = CstDamage[b].x1;
+          if( CstDamage[b].y0 < CstDamage[a].y0) CstDamage[a].y0 = CstDamage[b].y0;
+          if( CstDamage[b].y1 > CstDamage[a].y1) CstDamage[a].y1 = CstDamage[b].y1;
+          CstDamage[b] = CstDamage[--n];
+          merged = TRUE;
+          break;
+        }
+      }
+    }
+    CstDamageCount = n;
+  }
+
+  /* The persons that meet the changed area (A7.2's way, when the area is too many rectangles): first the queue's rectangles that go (a text box queues one a letter: each entry is looked
+     at once), then the persons drawn again, until none joins. A person that joins here has its own entry go too; that entry is its
+     rectangle, which the second step tests. */
+  for(struct CleanupQueue *e = CstCleanupQueueDrawBuffer; e && !CstDamageCount; e = e->next) {
+    if( CstEntryStays( e)) continue;
+    for(int i=0; i<CstJobCount; i++) {
+      if( !CstJobRedraw[i] && CstEntryMeets( e, &rect[i])) CstJobRedraw[i] = 2;
+    }
+  }
+  BOOL joined = !CstDamageCount;
+  while( joined) {
+    joined = FALSE;
+    for(int i=0; i<CstJobCount; i++) {
+      if( CstJobRedraw[i]) continue;
+      for(int j=0; j<CstJobCount; j++) {
+        if( CstJobRedraw[j] && CstRectsMeet( &rect[i], &rect[j])) {
+          CstJobRedraw[i] = 2;
+          joined = TRUE;
+          break;
+        }
+      }
+    }
+  }
+
+  /* Put back the rectangles that go, and let them go. */
+  volatile struct Custom *custom = (struct Custom*)0xdff000;
+  WaitBlit();
+  custom->bltafwm = 0xffff;
+  custom->bltalwm = 0xffff;
+  custom->bltcon0 = 0x9f0;
+  custom->bltcon1 = 0;
+  struct CleanupQueue **link = &CstCleanupQueueDrawBuffer;
+  while( *link) {
+    struct CleanupQueue *e = *link;
+    if( CstEntryStays( e)) {
+      link = &e->next;
+      continue;
+    }
+    custom->bltamod = CSTROW - e->widthinwords * 2;
+    custom->bltdmod = CSTROW - e->widthinwords * 2;
+    ULONG bltapt = ((ULONG) CstBackDrop) + e->starty * CSTROW + e->startxinbytes;
+    ULONG bltdpt = ((ULONG) CstDrawBuffer) + e->starty * CSTROW + e->startxinbytes;
+    for(int plane=0; plane<5; plane++) {
+      custom->bltapt = (APTR) bltapt;
+      custom->bltdpt = (APTR) bltdpt;
+      custom->bltsize = (e->height << 6) + e->widthinwords;
+      bltapt += CSTPLANE;
+      bltdpt += CSTPLANE;
+      WaitBlit();
+    }
+    *link = e->next;
+    CstFreeVec( e);
   }
   return TRUE;
 }
@@ -3006,16 +3263,33 @@ void CstDrawPeople()
   if( !CstDrawBuffer) {
     return;
   }
+  CstPersonsRecorded += CstJobCount;
   if( CstPeopleSkipped) {
     CstPassesSkipped++;
   } else {
     struct CstSignature *sig = CstSigDraw;
+    if( CstPeoplePartial) CstPassesPartly++;
     for(int i=0; i<CstJobCount; i++) {
       struct CstJob *job = &CstJobs[i];
-      UBYTE *mask = CstSpriteMask( job->single, job->person, &job->place);
-      CstBlitSprite( job->single, mask, &job->place, (UWORD *) CstDrawBuffer);
-      CstQueueCleanup( job->person, &job->place, FALSE);
+      /* (A7.2) a person that did not change, and that nothing changed under or over, stays as drawn; (A7.6) an unchanged person is drawn
+         again inside the rectangles of the changed area that it meets, in the order drawn, and keeps its rectangle in the queue */
+      BOOL whole = !CstPeoplePartial || CstJobRedraw[i];
+      int pieces = whole ? 1 : CstDamageCount;
+      for(int d=0; d<pieces; d++) {
+        struct CstPlacement cut = job->place;
+        BOOL leftcut = FALSE, rightcut = FALSE;
+        if( !whole && !CstCutPlacement( &job->place, &CstDamage[d], &cut, &leftcut, &rightcut)) continue;
+        UBYTE *mask = CstSpriteMask( job->single, job->person, &cut);
+        CstBlitSpriteCut( job->single, mask, &cut, (UWORD *) CstDrawBuffer, leftcut, rightcut);
+        if( whole) {
+          CstQueueCleanup( job->person, &job->place, FALSE);
+          CstPersonsBlitted++;
+        } else {
+          CstPersonsCut++;
+        }
+      }
       sig->entry[i].single = job->single;
+      sig->entry[i].person = job->person;
       sig->entry[i].x = job->place.x;
       sig->entry[i].y = job->place.y;
       sig->entry[i].depth = job->depth;
