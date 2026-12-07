@@ -59,6 +59,9 @@ BOOL CstRestoreSnapshot(BPTR fp);
 void CstScaleSprite( struct sprite *single, struct onScreenPerson *person, WORD x, WORD y, UWORD destinationtype);
 void CstSetCl(UWORD *copperlist);
 void CstSwapBuffer();
+#ifdef SWAPPROBE
+void CstProbeLine( int at);    /* a probe build (-DSWAPPROBE): the beam's line after the frame wait (0), the swap (1), the fade tick (2), the splits (3) */
+#endif
 void CstHwSpriteBegin();
 BOOL CstHwSprite( const void *who, UWORD *block, int height, int x, int y);
 void CstHwSpriteEnd();

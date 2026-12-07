@@ -1072,7 +1072,7 @@ void saveHandlers (BPTR fp) {
 
 void sludgeDisplay () {
   	volatile struct Custom *custom = (struct Custom*)0xdff000;
-	CstSwapBuffer();
+	// (the swap of the buffers is the game loop's, right after its wait for the end of the frame: main_sludge.c)
 	CstShakePass();		// (A13) the camera shake's offset for the buffer drawn now (its persons' sprites are placed with it)
 	CstParticlesPass();	// (A11) the buffer to draw loses last time's particles, before anything is put back into it
 	CstBuildScaledSprites();

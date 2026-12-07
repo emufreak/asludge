@@ -231,7 +231,7 @@ void CstFadeIn() {
        pass of several frames skips the blends of the frames in between.
      - The registers it moves are 0 to 15 and those of the fade mask (E14), which the fades by passes take too. A register whose
        palette word is none of the colours keeps its word.
-     - The game loop writes them right after its wait for the end of the frame (main_sludge.c, line 300 or 301), when the Copper is done
+     - The game loop writes them after its wait for the end of the frame (main_sludge.c, line 300 or 301) and the swap, when the Copper is done
        with its list: a word written then shows in the next frame's first lines, without a tear. Not in an interrupt: the frame interrupt
        holds counters only (the work here takes 4 to 7 raster lines; called from it, it halved the frame rate).
      - A fade by passes, started while a table fade holds the registers, takes over where they are. */
@@ -372,7 +372,7 @@ static ULONG CstFtBeam() {
 }
 #endif
 
-/* Called by the game loop once a pass, right after its wait for the end of the frame (main_sludge.c). */
+/* Called by the game loop once a pass, after its wait for the end of the frame and the swap (main_sludge.c). */
 void CstFadeTableTick() {
   if( !CstFtRunning) return;
   if( CstFtBusy) {
@@ -1215,7 +1215,7 @@ void CstRefreshSplits() {
   }
 }
 
-/* Called by the game loop right after it has waited for the end of the frame, at raster line 300 or 301. The Copper raises its
+/* Called by the game loop after its wait for the end of the frame (raster line 300 or 301), the swap and the fade's tick. The Copper raises its
    interrupt at line 301 (the last instruction but one of the list) and then stops at the end of the list until the next frame
    starts, so from line 302 on nothing reads the tail and it can be written as a whole: 20 or 30 longs, a few microseconds, with
    the next frame's first instructions (the sprites, the colours) some lines away. */
@@ -1228,7 +1228,7 @@ void CstApplySplits() {
     } while( line >= (300 << 8) && line <= (301 << 8));
     CstBuildCopperTail( CstCopperTail, CstCopperWidth);
   }
-  CstShakeApply();        /* (A13) the shake's offset into the block of the buffer that this pass's swap shows */
+  CstShakeApply();        /* (A13) the shake's offset into the block of the buffer that the swap has just put on the screen */
   CstPartFreeLater();     /* (A11) a particle effect's Copper block and sprite lists, once nothing reads them */
 }
 
@@ -1297,8 +1297,9 @@ static ULONG *CstCopperSplits( ULONG *cl) {
      - Each buffer has a Copper block: every line of the hole with its two WAITs and MOVEs, the split events merged in by line, then the
        end of the frame. While a shake is on, the list's tail only jumps into the block of the buffer on the screen; the swap switches
        the jump with the bitplane pointers. The offset is worked out once a pass for the buffer that is drawn (CstShakePass), the
-       persons' hardware sprites are placed with it (custom_hwsprite.c), and it goes into that buffer's block at line 302 before the
-       swap shows it (CstShakeApply: one word a line when dx changed, the modulos of two rows): the frame interrupt keeps only counters.
+       persons' hardware sprites are placed with it (custom_hwsprite.c), and it goes into that buffer's block after the frame wait and the
+       swap that shows it, before the Copper reaches the hole (CstShakeApply: one word a line when dx changed, the modulos of two rows):
+       the frame interrupt keeps only counters.
      - A block is written whole (about 1,000 longs, 1.8 ms on the A1200) only when nothing reads it, never at line 302, where the
        tail has to be ready within about 14 lines: both when a shake starts with no block in the list, and a buffer's own block in
        the pass that draws it when the split events changed (CstSplitsVersion), so a split change shows with the buffer drawn after it.
@@ -1456,15 +1457,16 @@ static void CstShakeWrite( int b, int dx, int dy) {
   }
 }
 
-/* At line 302, after the frame wait (CstApplySplits): the buffer that the next swap puts on the screen (the one this pass drew) gets
-   its offset into its block, which nothing reads now. */
+/* After the frame wait and the swap (CstApplySplits): the buffer that the swap has just put on the screen (the one this pass drew) gets its
+   offset into its block. Nothing reads the block now: the Copper jumps into it at the top of the next frame and reaches the hole's first
+   line at line 51 (the writes end by line 10 at the latest). */
 static void CstShakeApply() {
   if( !CstShakeTailJump) return;
   ULONG start = CstShakeBeam();
   LONG line = (LONG) ((*(volatile ULONG *) 0xdff004 >> 8) & 0x1ff);
   if( line < CstShakeLine0) CstShakeLine0 = line;
   if( line > CstShakeLine1) CstShakeLine1 = line;
-  int b = CstShakeIndexOf( CstDrawBuffer);
+  int b = CstShakeIndexOf( CstViewBuffer);
   CstShakeWrite( b, CstShakeBuffers[b].dx, CstShakeBuffers[b].dy);
   CstShakeTime( start, &CstShakeWriteCc);
 }
@@ -3152,6 +3154,45 @@ void CstSetCl(UWORD *copperlist)
   custom->cop1lc = (ULONG) copperlist;
 }
 
+#ifdef SWAPPROBE
+/* A probe build (-DSWAPPROBE, wiki/queries/graves-flash-late-swap.md): the beam's line at the points of the game loop's work after its frame
+   wait (main_sludge.c): 0 the wait over, 1 the swap done, 2 the fade tick done, 3 the splits and the shake's offsets done. The Copper reads
+   the bitplane and sprite pointers, the colours and the tail (a shake's jump) at the top of the frame, line 0, and a shake block's first
+   line of the hole at line 51: a swap that ends after line 0 leaves the buffer that the next pass draws on the screen for a frame, and its
+   writes can meet the Copper's reads of the same words; the work must be done before line 51. A line is logged for every late pass. */
+static ULONG CstProbeAt[4];
+static ULONG CstProbePasses = 0, CstProbeLate = 0, CstProbeLateWork = 0;
+static BOOL CstProbeBlocksLogged = FALSE;
+static ULONG CstProbeBeamLine() { return ((*(volatile ULONG *) 0xdff004) >> 8) & 0x1ff; }
+void CstProbeLine( int at) {
+  CstProbeAt[at] = CstProbeBeamLine();
+  if( at < 3) return;
+  CstProbePasses++;
+  BOOL late = CstProbeAt[1] < 300;                                  /* the swap ended in the next frame */
+  BOOL lateWork = CstProbeAt[3] < 300 && CstProbeAt[3] >= 40;      /* the work after the swap came near the hole's first line */
+  if( late) CstProbeLate++;
+  if( lateWork) CstProbeLateWork++;
+  if( late || lateWork)
+    KPrintF("SWAP: late (%ld swaps, %ld work) of %ld: wait %ld, swap %ld, tick %ld, splits %ld, shake %ld", (long) CstProbeLate,
+            (long) CstProbeLateWork, (long) CstProbePasses, (long) CstProbeAt[0], (long) CstProbeAt[1], (long) CstProbeAt[2],
+            (long) CstProbeAt[3], (long) (CstShakeTailJump != NULL));
+  if( CstProbePasses % 2500 == 0)
+    KPrintF("SWAP: %ld passes, %ld swaps late, %ld with the work past line 40", (long) CstProbePasses, (long) CstProbeLate, (long) CstProbeLateWork);
+  if( !CstProbeBlocksLogged && CstShakeBlock[0]) {
+    CstProbeBlocksLogged = TRUE;
+    KPrintF("SWAP: buffers $%lx $%lx, shake blocks $%lx $%lx, list $%lx", (ULONG) CstViewBuffer, (ULONG) CstDrawBuffer,
+            (ULONG) CstShakeBlock[0], (ULONG) CstShakeBlock[1], (ULONG) CstCopperList);
+  }
+}
+#endif
+
+/* The buffer drawn in this pass goes on the screen: the Copper list's bitplane pointers, the persons' and a particle effect's sprite
+   pointers and a shake's jump. Called by the game loop right after its wait for the end of the frame, before anything else (main_sludge.c):
+   the Copper reads these words at the top of the next frame (line 0), about 12 lines later, and the work that follows the swap (the fade's
+   colours, the splits, the shake's offsets) can take 20 lines while a fade runs and the picture shakes. Called at the start of the next pass
+   (sludgeDisplay) until 2026-12-07, the swap was written at lines 5 to 9 of the next frame in 134 of the 150 passes of the Graves' white
+   wash: the screen showed the buffer that the pass was drawing into, and a write that met the Copper's read of a pointer pair (a word of the
+   old address and one of the new) could send a plane, a sprite or the Copper's jump into the shake block anywhere. */
 void CstSwapBuffer( ) {
   ULONG *tmp;
   tmp = CstViewBuffer;
