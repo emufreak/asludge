@@ -11,7 +11,7 @@
 #define CSTBPL5LOW 37*2+1
 #define CSTMAXWIDTHSPRITE 208
 #define CSTMAXHEIGHTSPRITE 200
-#define EMULATOR
+// #define EMULATOR
 
 /* (A13) The screen buffers and the backdrop: rows of 21 words, the picture 8 pixels in. The display fetches 21 words from DDFSTRT $30
    with a BPLCON1 base delay of 8, so the picture is where it was on the screen (the window is still DIWSTRT $2C81), and the frame's
