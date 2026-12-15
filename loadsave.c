@@ -9,6 +9,7 @@
 #include "language.h"
 #include "moreio.h"
 #include "loadsave.h"
+#include "objtypes.h"
 #include "people.h"
 #include "region.h"
 #include "sludger.h"
@@ -82,13 +83,23 @@ void clearStackLib () {
 
 int ssgVersion;
 
+/* A stack that the file holds once and refers to again by its number (saveStackRef numbers them 1, 2, ... in the order they were
+   written, the newest at the head of the library). The walk must not move the head: the original moved stackLib itself, so every
+   stack newer than the one found was lost to the references after it, which then got the wrong stack or ran off the end of the list
+   (OpenSLUDGE 2.3.1 too: a game whose records share stacks, as the Telwynium's do, loaded wrong data or crashed; wiki/engine/
+   opensludge-builtins-logic.md). */
 struct stackHandler * getStackFromLibrary (int n) {
+	struct stackLibrary * s = stackLib;
 	n = stackLibTotal - n;
-	while (n) {
-		stackLib = stackLib -> next;
+	while (n && s) {
+		s = s -> next;
 		n --;
 	}
-	return stackLib -> stack;
+	if (! s) {
+		KPrintF("getStackFromLibrary: no stack %ld in a library of %ld", (long) (stackLibTotal - n), (long) stackLibTotal);
+		return NULL;
+	}
+	return s -> stack;
 }
 
 struct loadedFunction * loadFunction (BPTR fp) {
@@ -129,10 +140,16 @@ BOOL loadGame (char * fname) {
 	FILETIME savedGameTime;
 	int a;
 
-	while (allRunningFunctions) finishFunction (allRunningFunctions);
+	/* Every thread of the game that goes, with the functions that called it: abortFunction takes the whole chain and empties a stack
+	   that a paused expression left. finishFunction (before 2026-12-15) took only the innermost function and refused one with a stack:
+	   the callers stayed with their variables, marked as running in the function cache for good (14 KB of chip RAM a load). */
+	while (allRunningFunctions) abortFunction (allRunningFunctions);
 
 	fp = openAndVerify (fname, 'S', 'A', ERROR_GAME_LOAD_NO, &ssgVersion);
 	if (fp == NULL) return FALSE;
+
+	CstLoadReset ();		// the saved areas, splits and fades of the picture that goes (custom.c)
+	struct persona * costumesBefore = takeCostumeList ();	// freed once the loaded game holds its own (people.c)
 
 	KPrintF("loadGame START - Chip: %ld  Fast: %ld  Largest: %ld\n",
 		AvailMem(MEMF_CHIP), AvailMem(MEMF_FAST), AvailMem(MEMF_LARGEST));
@@ -150,20 +167,13 @@ BOOL loadGame (char * fname) {
 	FGetC (fp); // updateDisplay (part of movie playing)
 
 	BOOL fontLoaded = FGetC (fp);
-	int fontNum;
-	char * charOrder;
-	if (fontLoaded) {
-		fontNum = get2bytes (fp);
-		fontHeight = get2bytes (fp);
-		charOrder = readString(fp);
+	if (fontLoaded) {		// (without one the number and the order were never read: loadFont took what the stack held)
+		int fontNum = get2bytes (fp);
+		int h = get2bytes (fp);
+		char * charOrder = readString(fp);
+		loadFont (fontNum, charOrder, h);
+		CstFreeVec(charOrder);
 	}
-
-    KPrintF("loadGame START - Chip: %ld  Fast: %ld  Largest: %ld\n",
-    AvailMem(MEMF_CHIP), AvailMem(MEMF_FAST), AvailMem(MEMF_LARGEST));
-
-	loadFont (fontNum, charOrder, fontHeight);
-
-	CstFreeVec(charOrder);
 
     KPrintF("loadGame START - Chip: %ld  Fast: %ld  Largest: %ld\n",
 	AvailMem(MEMF_CHIP), AvailMem(MEMF_FAST), AvailMem(MEMF_LARGEST));
@@ -252,6 +262,8 @@ BOOL loadGame (char * fname) {
     KPrintF("loadGame: Loading zbuffer\n");
 	if (FGetC (fp)) {
 		if (! restoreZBuffer (fp)) return FALSE;
+	} else {
+		killZBuffer ();		// (the saved game had none: the panels of the room that goes must not stay)
 	}
 
     KPrintF("loadGame START - Chip: %ld  Fast: %ld  Largest: %ld\n",
@@ -293,11 +305,17 @@ BOOL loadGame (char * fname) {
 		if (! restoreSnapshot (fp)) return FALSE;
 	}
 
+	// The Amiga additions (2026-12-15): the saved areas, splits and fade settings, and the hit margins
+	if (! CstLoadAdditions (fp)) return FALSE;
+	loadHitMargins (fp);
+
     KPrintF("loadGame START - Chip: %ld  Fast: %ld  Largest: %ld\n",
 	AvailMem(MEMF_CHIP), AvailMem(MEMF_FAST), AvailMem(MEMF_LARGEST));
 
 	Close (fp);
 	clearStackLib ();
+	freeCostumeList (costumesBefore);
+	CstPictureChanged ();		// (the persons are all new: none of the screen buffers holds them)
 
 	cameraX = camerX;
 	cameraY = camerY;
@@ -423,6 +441,10 @@ BOOL saveGame (char * fname) {
 
     saveSnapshot(fp);
 
+	// The Amiga additions (2026-12-15): loadGame reads them in this order
+	CstSaveAdditions (fp);
+	saveHitMargins (fp);
+
 	Close(fp);
 	clearStackLib ();
 	return TRUE;
@@ -458,6 +480,7 @@ struct stackHandler * loadStackRef (BPTR fp) {
 
 	if (FGetC (fp)) {	// It's one we've loaded already...
 		nsh = getStackFromLibrary (get2bytes (fp));
+		if (! nsh) return NULL;
 		nsh -> timesUsed ++;
 	} else {
 

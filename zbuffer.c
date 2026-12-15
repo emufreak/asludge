@@ -135,6 +135,7 @@ void saveZBuffer(BPTR fp) {
 		struct zBufferData *cursor = zBuffer;
 		while (cursor) { count++; cursor = cursor->nextPanel; }
 		put2bytes(count, fp);
+		put4bytes(lastLayerId, fp);
 		cursor = zBuffer;
 		while (cursor) {
 			put2bytes(cursor->width, fp);
@@ -142,6 +143,7 @@ void saveZBuffer(BPTR fp) {
 			put2bytes(cursor->topx, fp);
 			put2bytes(cursor->topy, fp);
 			put2bytes(cursor->yz, fp);
+			put4bytes(cursor->layerId, fp);	// (the game keeps the number of a layer it added, for removeZBufferLayer)
 			UWORD size = cursor->width * cursor->height / 8;
 			FWrite(fp, cursor->bitplane, 1, size);
 			cursor = cursor->nextPanel;
@@ -151,9 +153,13 @@ void saveZBuffer(BPTR fp) {
 	}
 }
 
+/* The panels of a saved game. The layers that addZBufferLayer made keep their numbers (a text box or a pasted person's panel is taken
+   off by its number: with 0, as before 2026-12-15, they stayed for good), and the next number goes on from the saved game's. The file
+   number of the room's z-buffer is not in the file (nothing reads zBufferNr). */
 BOOL restoreZBuffer(BPTR fp) {
 	killZBuffer();		// (it counts as a change of the picture)
 	UWORD count = get2bytes(fp);
+	lastLayerId = get4bytes(fp);
 	if (count == 0) return TRUE;
 
 	zBuffer = CstAllocVec(sizeof(struct zBufferData), MEMF_ANY);
@@ -165,7 +171,7 @@ BOOL restoreZBuffer(BPTR fp) {
 		current->topx   = get2bytes(fp);
 		current->topy   = get2bytes(fp);
 		current->yz     = get2bytes(fp);
-		current->layerId = 0;
+		current->layerId = get4bytes(fp);
 		UWORD size = current->width * current->height / 8;
 		current->bitplane = CstAllocVec(size, MEMF_CHIP);
 		FRead(fp, current->bitplane, 1, size);

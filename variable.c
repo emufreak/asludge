@@ -155,6 +155,7 @@ struct persona * getCostumeFromVar(struct variable *thisVar) {
             p = CstAllocVec(sizeof(struct persona), MEMF_ANY);
             if (!p) return NULL;
             p->numDirections = 1;
+            p->listed = FALSE;      // (the person's own: no variable holds it)
             p->animation = CstAllocVec(3 * sizeof(struct personaAnimation *), MEMF_ANY);
             if (!p->animation) return NULL;
 
@@ -261,6 +262,7 @@ BOOL loadVariable (struct variable * to, BPTR fp) {
 			return FALSE;
 		}
 		loadCostume (to -> varData.costumeHandler, fp);
+		registerCostume (to -> varData.costumeHandler);
 		return TRUE;
 
 		case SVT_ANIM:

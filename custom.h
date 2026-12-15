@@ -57,6 +57,9 @@ void CstDrawPeople();           /* A7.1: the persons are blitted after the resto
 void CstPictureChanged();       /* A7.1: a z-buffer panel or a sprite bank was made or freed: the persons are drawn again */
 void CstSaveSnapshot(BPTR fp);
 BOOL CstRestoreSnapshot(BPTR fp);
+void CstLoadReset();
+void CstSaveAdditions(BPTR fp);
+BOOL CstLoadAdditions(BPTR fp);
 void CstScaleSprite( struct sprite *single, struct onScreenPerson *person, WORD x, WORD y, UWORD destinationtype);
 void CstSetCl(UWORD *copperlist);
 void CstSwapBuffer();

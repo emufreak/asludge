@@ -302,20 +302,16 @@ builtIn(fileExists)
 {
 	//KPrintF("running fileExists\n");
     UNUSEDALL
-    loadNow = getTextFromAnyVar(&(fun->stack->thisVar));
+    char *name = getTextFromAnyVar(&(fun->stack->thisVar));     // (not loadNow: a save or load asked for in this pass waits in it, and was lost)
     trimStack(&fun->stack);
-    char *aaaaa = encodeFilename(loadNow);
-    CstFreeVec(loadNow);
+    char *aaaaa = encodeFilename(name);
+    CstFreeVec(name);
     if (failSecurityCheck(aaaaa)) return BR_ERROR;
     BPTR fp = Open(aaaaa, MODE_OLDFILE);
-    if (!fp) {
-        KPrintF("Can't get current directory.\n");
-    }
     // Return value
     setVariable(&fun->reg, SVT_INT, (fp != NULL));
     if (fp) Close(fp);
     CstFreeVec(aaaaa);
-    loadNow = NULL;
     return BR_CONTINUE;
 }
 
@@ -1075,6 +1071,8 @@ builtIn(costume)
         newPersona->animation[iii] = getAnimationFromVar(&(fun->stack->thisVar));
         trimStack(&fun->stack);
     }
+
+    registerCostume(newPersona);   // (a loaded game frees the costumes of the one before it: people.c)
 
     // Return value
     newCostumeVariable(&fun->reg, newPersona);

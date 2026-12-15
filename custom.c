@@ -3738,6 +3738,88 @@ void CstSaveSnapshot(BPTR fp) {
     }
 }
 
+/* ---- Saved games: what the Amiga additions keep besides the backdrop (2026-12-15) -----------------------------------------------
+
+   A saved game holds the backdrop and the palette (CstSaveSnapshot). The calls added for the Amiga (A2 and later) keep more of the
+   picture's state in the engine, and the game holds numbers into it: the areas saveArea kept (the pixels under a text box, a pasted
+   person, the toolbar's hover), the Copper splits, the fade mask and speed. None of it was in the file, so a loaded game's numbers named
+   the areas of the game that was running when it was loaded, and its splits stayed on. loadGame forgets all of it first (CstLoadReset),
+   then reads the saved game's (CstLoadAdditions, after the snapshot). The persons, the z-buffer's layers and the hit margins have their
+   own parts of the file (people.c, zbuffer.c, objtypes.c). */
+
+/* Before a saved game is read: what belongs to the picture that is going. No fade runs on in the loaded game (one was never saved:
+   the game saves from the toolbar and the keys, when the picture is at rest), so the registers take the palette that is read. */
+void CstLoadReset() {
+  CstForgetSavedAreas();
+  CstSplitCount = 0;
+  CstRefreshSplits();
+  CstFtCancel();
+  CstFtRho = 0;
+  varfadeIn = 0;
+  varfadeOut = 0;
+  CstFadedRegisters = 0;
+  CstFadedMask = 0;
+  CstLoadPalette = 1;
+}
+
+void CstSaveAdditions(BPTR fp) {
+  for(int slot=0; slot<CSTMAXSAVES; slot++) {
+    struct CstSavedArea *saved = &CstSaves[slot];
+    if( !saved->planes) {
+      FPutC( fp, 0);
+      continue;
+    }
+    FPutC( fp, 1);
+    put2bytes( saved->area.firstword, fp);
+    put2bytes( saved->area.words, fp);
+    put2bytes( saved->area.y, fp);
+    put2bytes( saved->area.rows, fp);
+    put2bytes( saved->area.firstmask, fp);
+    put2bytes( saved->area.lastmask, fp);
+    FWrite( fp, saved->planes, 1, 5 * saved->area.words * 2 * saved->area.rows);
+  }
+  put2bytes( CstSplitCount, fp);
+  for(int i=0; i<CstSplitCount; i++) {
+    put2bytes( CstSplits[i].y1, fp);
+    put2bytes( CstSplits[i].y2, fp);
+    put2bytes( CstSplits[i].reg, fp);
+    put2bytes( CstSplits[i].colour, fp);
+  }
+  put2bytes( CstFadeMask, fp);
+  put2bytes( CstFadeSpeed, fp);
+}
+
+BOOL CstLoadAdditions(BPTR fp) {
+  for(int slot=0; slot<CSTMAXSAVES; slot++) {
+    if( !FGetC( fp)) continue;
+    struct CstSavedArea *saved = &CstSaves[slot];
+    saved->area.firstword = get2bytes( fp);
+    saved->area.words = get2bytes( fp);
+    saved->area.y = get2bytes( fp);
+    saved->area.rows = get2bytes( fp);
+    saved->area.firstmask = get2bytes( fp);
+    saved->area.lastmask = get2bytes( fp);
+    ULONG bytes = 5 * saved->area.words * 2 * saved->area.rows;
+    saved->planes = CstAllocVec( bytes, MEMF_CHIP);
+    if( !saved->planes) return FALSE;
+    FRead( fp, saved->planes, 1, bytes);
+  }
+  int count = get2bytes( fp);
+  CstSplitCount = 0;
+  for(int i=0; i<count; i++) {
+    struct CstSplit split;
+    split.y1 = get2bytes( fp);
+    split.y2 = get2bytes( fp);
+    split.reg = get2bytes( fp);
+    split.colour = get2bytes( fp);
+    if( CstSplitCount < CSTMAXSPLITS) CstSplits[CstSplitCount++] = split;
+  }
+  CstRefreshSplits();
+  CstSetFadeMask( get2bytes( fp));
+  CstSetFadeSpeed( get2bytes( fp));
+  return TRUE;
+}
+
 BOOL CstRestoreSnapshot(BPTR fp) {
     KPrintF("CstRestoreSnapshot: Restoring snapshot\n");
     UWORD size = CstBackdropSize;
