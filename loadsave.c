@@ -135,6 +135,24 @@ struct loadedFunction * loadFunction (BPTR fp) {
 	return buildFunc;
 }
 
+/* Is the file a saved game of this game file? Its header holds the time stamp of the game file it was saved from (the compiler's): a
+   game file built since (another version of the game) numbers its functions, variables and objects otherwise, and the loaded game would
+   run them crossed. OpenSLUDGE refuses such a file with a fatal error; ASludge read the stamp and never looked at it (2026-12-15). The
+   built-in loadGame asks this before it loads: a file that does not fit loads nothing, and the game goes on. */
+BOOL savedGameFits (char * fname) {
+	int version;
+	FILETIME saved;
+	BPTR fp = openAndVerify (fname, 'S', 'A', ERROR_GAME_LOAD_NO, &version);
+	if (fp == NULL) return FALSE;
+	LONG got = FRead (fp, &saved, sizeof (FILETIME), 1);
+	Close (fp);
+	if (got != 1 || saved.dwLowDateTime != fileTime.dwLowDateTime || saved.dwHighDateTime != fileTime.dwHighDateTime) {
+		KPrintF ("loadGame: %s was saved from another version of the game file: not loaded", fname);
+		return FALSE;
+	}
+	return TRUE;
+}
+
 BOOL loadGame (char * fname) {
 	BPTR fp;
 	FILETIME savedGameTime;

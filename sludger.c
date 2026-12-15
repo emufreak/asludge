@@ -940,11 +940,14 @@ void loadHandlers (BPTR fp) {
 	currentEvents -> spaceFunction			= get2bytes (fp);
 }
 
+/* The console lines (Write to Output ()) only for the game file at the start: once the engine has the display, a write to the CLI's window
+   behind it does not come back (2026-12-15: a saved game that did not fit hung the game here, savedGameFits in loadsave.c). */
 BPTR openAndVerify (char * filename, char extra1, char extra2, const char * er, int *fileVersion) {
 	BPTR fp = Open(filename,MODE_OLDFILE);
+	BOOL console = (extra1 == 'G');
 
 	if (! fp) {
-		Write(Output(), (APTR)"openAndVerify: Can't open file\n", 31);
+		if (console) Write(Output(), (APTR)"openAndVerify: Can't open file\n", 31);
 		KPrintF("openAndVerify: Can't open file", filename);
 		return NULL;
 	}
@@ -956,8 +959,9 @@ BPTR openAndVerify (char * filename, char extra1, char extra2, const char * er, 
 	if (FGetC (fp) != extra1) headerBad = TRUE;
 	if (FGetC (fp) != extra2) headerBad = TRUE;
 	if (headerBad) {
-		Write(Output(), (APTR)"openAndVerify: Bad Header\n", 31);
+		if (console) Write(Output(), (APTR)"openAndVerify: Bad Header\n", 26);
 		KPrintF("openAndVerify: Bad Header\n");
+		Close (fp);		// (it was left open)
 		return NULL;
 	}
 	FGetC (fp);
@@ -971,12 +975,14 @@ BPTR openAndVerify (char * filename, char extra1, char extra2, const char * er, 
 
 	if (*fileVersion > WHOLE_VERSION) {
 		//sprintf (txtVer, ERROR_VERSION_TOO_LOW_2, majVersion, minVersion);
-		Write(Output(), (APTR)ERROR_VERSION_TOO_LOW_1, 100);
+		if (console) Write(Output(), (APTR)ERROR_VERSION_TOO_LOW_1, 100);
 		KPrintF(ERROR_VERSION_TOO_LOW_1);
+		Close (fp);
 		return NULL;
 	} else if (*fileVersion < MINIM_VERSION) {
-		Write(Output(), (APTR)ERROR_VERSION_TOO_HIGH_1, 100);
+		if (console) Write(Output(), (APTR)ERROR_VERSION_TOO_HIGH_1, 100);
 		KPrintF(ERROR_VERSION_TOO_HIGH_1);
+		Close (fp);
 		return NULL;
 	}
 	return fp;

@@ -10,6 +10,7 @@
 #include "freeze.h"
 #include "graphics.h"
 #include "language.h"
+#include "loadsave.h"
 #include "moreio.h"
 #include "people.h"
 #include "region.h"
@@ -329,9 +330,7 @@ builtIn(loadGame)
     }*/
 
     if (failSecurityCheck(loadNow)) return BR_ERROR;
-    BPTR fp = Open(loadNow, MODE_OLDFILE);
-    if (fp) {
-        Close(fp);
+    if (savedGameFits(loadNow)) {      // (a save of another build of the game file loads nothing: loadsave.c)
         return BR_KEEP_AND_PAUSE;
     }
     CstFreeVec(loadNow);
