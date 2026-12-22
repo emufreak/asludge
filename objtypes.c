@@ -63,6 +63,28 @@ void setObjectHitMargin (int objectNum, int x, int y) {
 	}
 }
 
+/* The margins in a saved game (2026-12-15): they are the game's, set when it enters a room with wisps, so a game loaded in such a room
+   needs them although this session has never been there. Loading takes every margin of the game before it away first. */
+void saveHitMargins (BPTR fp) {
+	put2bytes (hitMarginCount, fp);
+	for (int i = 0; i < hitMarginCount; i ++) {
+		put2bytes (hitMargins[i].objectNum, fp);
+		put2bytes (hitMargins[i].x, fp);
+		put2bytes (hitMargins[i].y, fp);
+	}
+}
+
+void loadHitMargins (BPTR fp) {
+	while (hitMarginCount) setObjectHitMargin (hitMargins[hitMarginCount - 1].objectNum, 0, 0);
+	int count = get2bytes (fp);
+	while (count --) {
+		int objectNum = get2bytes (fp);
+		int x = get2bytes (fp);
+		int y = get2bytes (fp);
+		setObjectHitMargin (objectNum, x, y);
+	}
+}
+
 struct objectType * findObjectType (int i) {
 	struct objectType * huntType = allObjectTypes;
 

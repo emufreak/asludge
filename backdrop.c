@@ -185,7 +185,11 @@ BOOL reserveBackdrop () {
 	cameraX = 0;
 	cameraY = 0;
 
-	return CstReserveBackdrop(sceneWidth, sceneHeight);
+	/* The backdrop exists once it is reserved: a saved game holds it and the palette (saveSnapshot) only when this is TRUE. Before
+	   2026-12-15 only loadHSI and freeze set it, which a game that paints its rooms with addOverlay never calls, so its saves had no
+	   picture and a loaded game showed the one that was on the screen before. */
+	backdropExists = CstReserveBackdrop(sceneWidth, sceneHeight);
+	return backdropExists;
 }
 
 BOOL resizeBackdrop (int x, int y) {

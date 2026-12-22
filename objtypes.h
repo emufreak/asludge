@@ -21,6 +21,8 @@ struct objectType {
 
 int getCombinationFunction (int withThis, int thisObject);
 void setObjectHitMargin (int objectNum, int x, int y);
+void saveHitMargins (BPTR fp);
+void loadHitMargins (BPTR fp);
 struct objectType * findObjectType (int i);
 BOOL initObjectTypes ();
 struct objectType * loadObjectType (int i);

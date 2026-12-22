@@ -43,13 +43,13 @@ int TF_abs (int a) {
 }
 
 
-/* To free the persona of a person that made it: the three animations of the one-direction persona that getCostumeFromVar makes of an
-   animation (each takes its count off its sprite bank, and a bank that nothing uses any more is unloaded), the array and the persona.
-   A persona that a costume variable holds is not the person's: the variable is not counted, and the game uses the costume again (a
-   freed costume in use was the A5 hang). */
+/* To free the persona of a person that made it: the animations of the one-direction persona that getCostumeFromVar makes of an
+   animation, or of the copy of a costume that loadPeople made (each takes its count off its sprite bank, and a bank that nothing uses
+   any more is unloaded), the array and the persona. A persona that a costume variable holds is not the person's: the variable is not
+   counted, and the game uses the costume again (a freed costume in use was the A5 hang). */
 static void freeOwnedPersona(struct onScreenPerson *person) {
 	if (!person->ownsPersona || !person->myPersona) return;
-	for (int i = 0; i < 3; i++)
+	for (int i = 0; i < person->myPersona->numDirections * 3; i++)
 		deleteAnim(person->myPersona->animation[i]);
 	CstFreeVec(person->myPersona->animation);
 	CstFreeVec(person->myPersona);
@@ -57,15 +57,58 @@ static void freeOwnedPersona(struct onScreenPerson *person) {
 	person->ownsPersona = FALSE;
 }
 
+/* The costumes that variables hold: made by costume (...) or read from a saved game (loadVariable). A loaded game replaces every
+   variable, and the engine does not count the variables that hold a costume, so the costumes of the game that was running could only
+   be lost, and with them a count on each of their sprite banks: the banks stayed in chip RAM for good (11 KB and more a load). loadGame
+   takes the list before it reads anything (takeCostumeList) and frees what was on it once the new game is in (freeCostumeList). */
+static struct persona * allCostumes = NULL;
+
+void registerCostume(struct persona *p) {
+	p->prevCostume = NULL;
+	p->nextCostume = allCostumes;
+	if (allCostumes) allCostumes->prevCostume = p;
+	allCostumes = p;
+	p->listed = TRUE;
+}
+
+static void unregisterCostume(struct persona *p) {
+	if (!p->listed) return;
+	if (p->prevCostume) p->prevCostume->nextCostume = p->nextCostume;
+	else if (allCostumes == p) allCostumes = p->nextCostume;
+	if (p->nextCostume) p->nextCostume->prevCostume = p->prevCostume;
+	p->nextCostume = p->prevCostume = NULL;
+	p->listed = FALSE;
+}
+
+struct persona * takeCostumeList(void) {
+	struct persona *list = allCostumes;
+	allCostumes = NULL;
+	return list;
+}
+
 /* To free a costume that a script made with costume (...) and does not use any more (the built-in freeCostume): its animations (each
    takes its count off its sprite bank, and a bank that nothing uses any more is unloaded), the array and the persona. No person may
    show it and no variable may be used again: the engine does not count the variables that hold a costume. */
 void freeCostumePersona(struct persona *p) {
 	if (!p) return;
+	unregisterCostume(p);
 	for (int i = 0; i < p->numDirections * 3; i++)
 		if (p->animation[i]) deleteAnim(p->animation[i]);
 	CstFreeVec(p->animation);
 	CstFreeVec(p);
+}
+
+/* The costumes of a game that a loaded one has replaced (takeCostumeList): no variable and no person holds them any more. */
+void freeCostumeList(struct persona *p) {
+	int n = 0;
+	while (p) {
+		struct persona *next = p->nextCostume;
+		p->listed = FALSE;		// (the list is no longer allCostumes: freeCostumePersona must not unlink it from there)
+		freeCostumePersona(p);
+		p = next;
+		n ++;
+	}
+	KPrintF("loadGame: %ld costumes of the game before freed", (long) n);
 }
 
 BOOL addPerson(int x, int y, int objNum, struct persona *p, BOOL owned) {
@@ -620,6 +663,28 @@ BOOL loadCostume (struct persona * cossy, BPTR fp) {
 	return TRUE;
 }
 
+/* A person's animation is nearly always one of its costume's (setFrames points it there), but the file holds it as a copy of its own,
+   which nothing would ever free (nor the count it takes on its bank): the copy goes and the person points at its costume's again. A copy
+   that is none of them (an animation set by animate ()) stays the person's, as it would have been. */
+static BOOL sameAnim (struct personaAnimation * a, struct personaAnimation * b) {
+	if (a -> numFrames != b -> numFrames || a -> theSprites != b -> theSprites) return FALSE;
+	for (int i = 0; i < a -> numFrames; i ++) {
+		if (a -> frames[i].frameNum != b -> frames[i].frameNum || a -> frames[i].howMany != b -> frames[i].howMany ||
+				a -> frames[i].noise != b -> frames[i].noise) return FALSE;
+	}
+	return TRUE;
+}
+
+static struct personaAnimation * loadedAnimOfPersona (struct personaAnimation * loaded, struct persona * p) {
+	for (int i = 0; i < p -> numDirections * 3; i ++) {
+		if (sameAnim (loaded, p -> animation[i])) {
+			deleteAnim (loaded);
+			return p -> animation[i];
+		}
+	}
+	return loaded;
+}
+
 BOOL loadPeople (BPTR fp) {
 	struct onScreenPerson * * pointy = & allPeople;
 	struct onScreenPerson * me;
@@ -639,11 +704,20 @@ BOOL loadPeople (BPTR fp) {
 		}
 
 		me -> myPersona = CstAllocVec( sizeof( struct persona), MEMF_ANY);
-		me -> ownsPersona = FALSE;   // (a loaded costume is freed by nobody yet; the 3-animation free is for a copy of an animation)
 		if (!(me -> myPersona)) {
 			KPrintF("loadPeople: Cannot allocate memory");
 			return FALSE;
 		}
+		me -> myPersona -> listed = FALSE;
+		/* The person's costume is a copy of its own, read from the file even where a variable held the same costume (the file keeps no
+		   reference): the person owns it, and removeCharacter, setCostume or the next load frees it with the counts it takes on its
+		   banks. Before, nobody freed it and those banks stayed in chip RAM. */
+		me -> ownsPersona = TRUE;
+		me -> scaleStep = 0;		// (custom_scale.c: a scaled copy is chosen afresh)
+		me -> scaleFrame = -1;
+		me -> oldx = 0;
+		me -> oldy = 0;
+		me -> samePosCount = 0;
 
 		me -> myAnim = CstAllocVec( sizeof( struct personaAnimation), MEMF_ANY);
 		if (!(me -> myAnim)) {
@@ -656,6 +730,7 @@ BOOL loadPeople (BPTR fp) {
 
 		loadCostume (me -> myPersona, fp);
 		loadAnim (me -> myAnim, fp);
+		me -> myAnim = loadedAnimOfPersona (me -> myAnim, me -> myPersona);
 
 		me -> lastUsedAnim = FGetC (fp) ? me -> myAnim : NULL;
 

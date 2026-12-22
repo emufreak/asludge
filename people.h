@@ -29,6 +29,8 @@ struct personaAnimation {
 struct persona {
 	struct personaAnimation * * animation;
 	int numDirections;
+	struct persona * nextCostume, * prevCostume;	// the list of the costumes that variables hold (registerCostume); a person's own is not in it
+	BOOL listed;
 };
 
 struct onScreenPerson {
@@ -60,6 +62,9 @@ void animatePerson (int obj, struct personaAnimation * fram);
 void animatePersonUsingPersona (int obj, struct persona * per, BOOL owned);
 BOOL addPerson(int x, int y, int objNum, struct persona *p, BOOL owned);
 void freeCostumePersona (struct persona * p);
+void registerCostume (struct persona * p);
+struct persona * takeCostumeList (void);
+void freeCostumeList (struct persona * p);
 struct personaAnimation * copyAnim (struct personaAnimation * orig);
 struct personaAnimation * createPersonaAnim (int num, struct variableStack **stacky);
 void deleteAnim (struct personaAnimation * orig);
