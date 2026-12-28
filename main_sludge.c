@@ -171,6 +171,26 @@ int main_sludge(int argc, char *argv[])
 		while( FrameCounter < gameSettings.refreshRate)
 		{
 		}
+#ifdef WAITPROBE
+		{	/* A test build: where the beam is when the loop sees the frame count, in colour clocks from the start of line 300 (negative:
+			   before it). The loop's window is lines 300 and 301 (0 to 453): a count after it costs the pass a frame (defects 9 and 33). */
+			static LONG wpN, wpMin = 99999, wpMax = -99999, wpEarly, wpL300, wpL301, wpLate, wpWrap;
+			ULONG v = *(volatile ULONG *) 0xDFF004;
+			LONG line = (LONG) ((v >> 8) & 0x1ff), cc = (LONG) (v & 0xff);
+			LONG at = (line >= 200 ? line - 300 : line + 313 - 300) * 227 + cc;
+			if( at < wpMin) wpMin = at;
+			if( at > wpMax) wpMax = at;
+			if( line >= 200 && line < 300) wpEarly++; else if( line == 300) wpL300++; else if( line == 301) wpL301++;
+			else if( line > 301) wpLate++; else wpWrap++;
+			if( ++wpN == 250) {
+				KPrintF("WAITP: 250 counts, cc %ld..%ld, early %ld l300 %ld l301 %ld late %ld next %ld",
+				        (long) wpMin, (long) wpMax, (long) wpEarly, (long) wpL300, (long) wpL301, (long) wpLate, (long) wpWrap);
+				wpN = wpEarly = wpL300 = wpL301 = wpLate = wpWrap = 0;
+				wpMin = 99999;
+				wpMax = -99999;
+			}
+		}
+#endif
 		if( FrameCounter > gameSettings.refreshRate)
 		{
 			KPrintF("Framerate too slow\n");

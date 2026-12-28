@@ -1004,6 +1004,11 @@ static void CstForgetSavedAreas() {
 #define CSTFRAMESTART 300        /* the game loop starts a pass at the Copper interrupt on this line (CstEndFrame). Line 301 until 2026-12-07:
                                     exec's dispatch brings the loop back about 190 colour clocks after the interrupt, so its beam test (lines
                                     300 and 301, main_sludge.c) had a few dozen left and a miss cost a frame (defect 9, wiki/queries/cave-frame-rate.md) */
+#define CSTFRAMEIRQ 298          /* the line on which the Copper raises the frame interrupt (CstEndFrame), two before the pass starts: AROS's
+                                    dispatch takes about 490 colour clocks (Kickstart 3.1's about 200), so with the interrupt on line 300 its
+                                    count came on line 302, after the loop's window, and every pass lost two frames (18 fps at rest, 2026-12-22;
+                                    defect 33). From line 298 the count comes on line 300 under AROS and on line 298 under Kickstart, where the
+                                    loop then waits for line 300 as before. Nothing in the Copper list is below line 244 (DIWSTOP). */
 
 /* To measure the game loop: after the work of a pass, note the raster line it ended on, and every 100 passes write one line to
    the log: the lines the work took on average and at most (a frame is 313 lines, 64 microseconds each) and the number of
@@ -1197,7 +1202,7 @@ static ULONG *CstBlankBelowPicture( ULONG *cl) {
 
 static ULONG *CstEndFrame( ULONG *cl) {
   *cl++ = 0xffdffffe;   /* wait for the end of line 255, so that the waits that follow may be below it */
-  *cl++ = ((ULONG) (CSTFRAMESTART & 0xff) << 24) | 0x0001ff00;   /* wait for line 300 ... */
+  *cl++ = ((ULONG) (CSTFRAMEIRQ & 0xff) << 24) | 0x0001ff00;   /* wait for line 298 ... */
   *cl++ = 0x9c8010;     /* ... and raise the Copper interrupt */
   *cl++ = 0xfffffffe;
   return cl;
@@ -1245,7 +1250,7 @@ void CstRefreshSplits() {
 }
 
 /* Called by the game loop after its wait for the end of the frame (raster line 300 or 301), the swap and the fade's tick. The Copper raises its
-   interrupt at line 300 (CSTFRAMESTART, the last instruction but one of the list; until 2026-12-07 line 301) and then stops at the end of the
+   interrupt at line 298 (CSTFRAMEIRQ, the last instruction but one of the list; until 2026-12-07 line 301, until 2026-12-22 line 300) and then stops at the end of the
    list until the next frame starts, so from line 302 on nothing reads the tail and it can be written as a whole: 20 or 30 longs, a few microseconds, with
    the next frame's first instructions (the sprites, the colours) some lines away. */
 void CstApplySplits() {
@@ -1372,14 +1377,14 @@ static ULONG CstShakeBackReads = 0;     /* timings whose end read the beam befor
 static LONG CstShakeLine0 = 999, CstShakeLine1 = -1;     /* the first and the last line a pass's offset writes started on */
 
 /* The time in colour clocks (227 a line, 0.28 us each), to time the shake's work for its log: the frames (VblankTicks) and the beam's
-   place counted from line CSTFRAMESTART, where the Copper's interrupt counts the frame (main.c, INTB_COPER), so that the two go up together.
+   place counted from line CSTFRAMEIRQ, where the Copper's interrupt counts the frame (main.c, INTB_COPER), so that the two go up together.
    A timing that ends before it starts is counted, not taken for a frame less a little. (With the beam alone the writes came out as
    20,018 us at the real speed in every shake; with the beam from line 0 a write that started at line 300, before the interrupt, got
    a frame too many.) */
 static ULONG CstShakeBeam() {
   ULONG ticks = VblankTicks;
   ULONG vh = *(volatile ULONG *) 0xdff004;
-  LONG at = (LONG) (((vh >> 8) & 0x1ff) * 227 + (vh & 0xff)) - CSTFRAMESTART * 227;
+  LONG at = (LONG) (((vh >> 8) & 0x1ff) * 227 + (vh & 0xff)) - CSTFRAMEIRQ * 227;
   if( at < 0) at += 313 * 227;
   return ticks * (313 * 227) + (ULONG) at;
 }
