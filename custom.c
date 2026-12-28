@@ -2614,6 +2614,7 @@ static BOOL CstCheckArmed = FALSE;      /* a buffer is checked once the restore 
 
 static BOOL CstPictureHeld = FALSE;     /* this pass draws nothing, and its buffer is not shown (CstMeetsHeld) */
 static BOOL CstMeetsHeld( BOOL all);
+static BOOL CstCoveredLater( struct CleanupQueue *e);
 
 void CstRestoreScreen()
 {
@@ -2672,7 +2673,7 @@ void CstRestoreScreen()
       custom->bltdmod = CSTROW-CstCleanupQueueDrawBuffer->widthinwords*2;
       ULONG bltapt = ((ULONG) CstBackDrop) + CstCleanupQueueDrawBuffer->starty*CSTROW + CstCleanupQueueDrawBuffer->startxinbytes;
       ULONG bltdpt = ((ULONG) CstDrawBuffer) + CstCleanupQueueDrawBuffer->starty*CSTROW + CstCleanupQueueDrawBuffer->startxinbytes;
-      for(int i=0;i<5;i++) //ToDo other numbers of Bitplanes
+      for(int i = CstCoveredLater( CstCleanupQueueDrawBuffer) ? 5 : 0;i<5;i++) //ToDo other numbers of Bitplanes
       {
         custom->bltapt = (APTR) bltapt;
         custom->bltdpt = (APTR) bltdpt;
