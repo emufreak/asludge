@@ -2126,6 +2126,8 @@ void CstCreateZBufferLayer (BYTE *zbufferdata, UWORD x, UWORD y, UWORD width, UW
   custom->bltsize = 256 * 64 + 20;
 
   struct CstArea area;
+  /* a box's panel comes before its picture: in a cut pass the persons there must not be drawn behind it yet (CstMeetsHeld) */
+  if( CstClipArea( &area, x, y, x + width, y + height, CSTORIGIN)) CstQueueBackdropChange( &area);
   if( !CstClipArea( &area, x, y, x + width, y + height, 0)) {      /* (a panel is in the picture's own 40-byte rows) */
     return;
   }
@@ -2610,6 +2612,9 @@ static BOOL CstPeoplePartial = FALSE;   /* this pass restores and draws only wha
 static BOOL CstCheckArmed = FALSE;      /* a buffer is checked once the restore has had something to do: before the first backdrop it holds whatever the memory held */
 #endif
 
+static BOOL CstPictureHeld = FALSE;     /* this pass draws nothing, and its buffer is not shown (CstMeetsHeld) */
+static BOOL CstMeetsHeld( BOOL all);
+
 void CstRestoreScreen()
 {
   volatile struct Custom *custom = (struct Custom*)0xdff000;
@@ -2617,17 +2622,21 @@ void CstRestoreScreen()
   //struct CleanupQueue *cursor  = CstCleanupQueueDrawBuffer;
   CstPeopleSkipped = FALSE;
   CstPeoplePartial = FALSE;
-  if(!CstCleanupQueueDrawBuffer || !CstDrawBuffer) {
+  CstPictureHeld = FALSE;
+  if( !CstDrawBuffer) {
+    return;
+  }
+  if( CstLoadPalette && CstPalette)
+  {
+    CstLoadPaletteIntoCopper();
+  }
+  if( !CstCleanupQueueDrawBuffer) {
+    CstPictureHeld = CstMeetsHeld( TRUE);
     return;
   }
 #ifdef DIRTYCHECK
   CstCheckArmed = TRUE;
 #endif
-
-  if( CstLoadPalette && CstPalette)
-  {
-    CstLoadPaletteIntoCopper();
-  }
 
   /* A7.1: the draw buffer holds the backdrop and exactly the persons that this pass draws, so there is nothing to restore and nothing
      to draw: its queue holds only the rectangles of those persons, which stay for the pass after next. */
@@ -2639,6 +2648,11 @@ void CstRestoreScreen()
   /* A7.2: only the rectangles that changed are put back, and only the persons in them are drawn again (CstPeoplePartly). */
   if( CstPeoplePartly()) {
     CstPeoplePartial = TRUE;
+    return;
+  }
+
+  if( CstMeetsHeld( TRUE)) {
+    CstPictureHeld = TRUE;
     return;
   }
 
@@ -3050,6 +3064,31 @@ CSTINLINE BOOL CstEntryStays( struct CleanupQueue *e)
   return FALSE;                 /* the person is gone */
 }
 
+/* A cut pass (CstHoldChanges): does anything that would be put back from the backdrop or drawn meet what the pass has changed so far? The
+   backdrop is half-made there. Then the draw buffer is left as it is and not shown: the last whole picture stays until the pass is over
+   or nothing is in the way. (all: everything is drawn; else only what CstPeoplePartly chose.) */
+static struct CleanupQueue *CstHeldChanges = NULL;
+
+static BOOL CstMeetsHeld( BOOL all)
+{
+  for(struct CleanupQueue *h = CstHeldChanges; h; h = h->next) {
+    struct CstRect held, own;
+    held.x0 = h->startxinbytes >> 1;
+    held.x1 = held.x0 + (WORD) h->widthinwords - 1;
+    held.y0 = h->starty;
+    held.y1 = h->starty + (WORD) h->height;
+    for(struct CleanupQueue *e = CstCleanupQueueDrawBuffer; e; e = e->next) {
+      if( CstEntryMeets( e, &held) && (all || !CstEntryStays( e))) return TRUE;
+    }
+    for(int i=0; i<CstJobCount; i++) {
+      if( !all && !CstJobRedraw[i]) continue;
+      CstJobRect( &CstJobs[i].place, &own);
+      if( CstRectsMeet( &own, &held)) return TRUE;
+    }
+  }
+  return FALSE;
+}
+
 /* A room build queues the whole screen again and again, and all the copies come from the same backdrop: one that a later entry covers is
    not needed (Camp's two buffers took 23 frames each, with nothing moving). Only a change of the backdrop is sure to be put back whole. */
 static BOOL CstCoveredLater( struct CleanupQueue *e)
@@ -3154,6 +3193,11 @@ static BOOL CstPeoplePartly()
         }
       }
     }
+  }
+
+  if( CstMeetsHeld( FALSE)) {
+    CstPictureHeld = TRUE;
+    return TRUE;
   }
 
   /* Put back the rectangles that go, and let them go. */
@@ -3275,8 +3319,6 @@ static void CstDirtyCheck()
 /* A script pass that was cut (sludger.c) has perhaps drawn half a text box, or pasted a person that is gone now. What it changed waits until
    the pass is over: the draw buffer's rectangles that belong to no person of this display are taken out of its queue before the restore,
    and go back into it after the drawing. The changes of the pass before, which this buffer has not had yet, are due and don't wait. */
-static struct CleanupQueue *CstHeldChanges = NULL;
-
 static BOOL CstEntryShown( struct CleanupQueue *e)
 {
   for(int i=0; e->person && i<CstJobCount; i++) {
@@ -3320,7 +3362,7 @@ void CstReleaseChanges()
    rectangle that the restore of the pass after next will need; or, when CstRestoreScreen found the buffer unchanged, nothing is. */
 void CstDrawPeople()
 {
-  if( !CstDrawBuffer) {
+  if( !CstDrawBuffer || CstPictureHeld) {
     return;
   }
   CstPersonsRecorded += CstJobCount;
@@ -3550,6 +3592,7 @@ void CstProbeLine( int at) {
    wash: the screen showed the buffer that the pass was drawing into, and a write that met the Copper's read of a pointer pair (a word of the
    old address and one of the new) could send a plane, a sprite or the Copper's jump into the shake block anywhere. */
 void CstSwapBuffer( ) {
+  if( CstPictureHeld) return;     /* nothing was drawn (CstMeetsHeld) */
   ULONG *tmp;
   tmp = CstViewBuffer;
   CstViewBuffer = CstDrawBuffer;
