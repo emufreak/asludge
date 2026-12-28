@@ -871,7 +871,7 @@ static ULONG CstAreaOffset( struct CstArea *area) {
 /* To queue the copy of a rectangle of the backdrop into one of the screen buffers (CstRestoreScreen does it before the next frame
    is drawn into that buffer). */
 static void CstQueueBackdropRectangle( struct CleanupQueue **queue, struct CstArea *area) {
-  struct CleanupQueue *entry = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  struct CleanupQueue *entry = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   entry->next = *queue;
   entry->x = area->firstword * 16 - CSTORIGIN;      /* (the picture's x of the first word; only logged) */
   entry->y = area->y;
@@ -2224,7 +2224,7 @@ void CstFreeze( ) {
   }
 
   struct CleanupQueue *next = CstCleanupQueueDrawBuffer;
-  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   CstCleanupQueueDrawBuffer->next = next;
   CstCleanupQueueDrawBuffer->x = 0;
   CstCleanupQueueDrawBuffer->y = 0;
@@ -2235,7 +2235,7 @@ void CstFreeze( ) {
   CstCleanupQueueDrawBuffer->starty = 0;
 
   next = CstCleanupQueueViewBuffer;
-  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   CstCleanupQueueViewBuffer->next = next;
   CstCleanupQueueViewBuffer->x = 0;
   CstCleanupQueueViewBuffer->y = 0;
@@ -2385,7 +2385,7 @@ void CstLoadBackdrop( BPTR fp, int x, int y, int loadpalette) {
   tmpmask = NULL;
 
   struct CleanupQueue *next = CstCleanupQueueDrawBuffer;
-  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   CstCleanupQueueDrawBuffer->next = next;
   CstCleanupQueueDrawBuffer->x = 0;
   CstCleanupQueueDrawBuffer->y = 0;
@@ -2396,7 +2396,7 @@ void CstLoadBackdrop( BPTR fp, int x, int y, int loadpalette) {
   CstCleanupQueueDrawBuffer->starty = 0;
 
   next = CstCleanupQueueViewBuffer;
-  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   CstCleanupQueueViewBuffer->next = next;
   CstCleanupQueueViewBuffer->x = 0;
   CstCleanupQueueViewBuffer->y = 0;
@@ -2829,7 +2829,7 @@ CSTINLINE void CstQueueCleanup( struct onScreenPerson *person, struct CstPlaceme
 
 CSTINLINE void CstQueueCleanupRectangle( struct CleanupQueue **queue, struct onScreenPerson *person, struct CstPlacement *place, int firstscreenword, int lastscreenword)
 {
-  struct CleanupQueue *entry = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  struct CleanupQueue *entry = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   entry->next = *queue;
   entry->x = place->x;
   entry->y = place->y;
@@ -3261,6 +3261,49 @@ static void CstDirtyCheck()
 }
 #endif
 
+/* A script pass that was cut (sludger.c) has perhaps drawn half a text box, or pasted a person that is gone now. What it changed waits until
+   the pass is over: the draw buffer's rectangles that belong to no person of this display are taken out of its queue before the restore,
+   and go back into it after the drawing. The changes of the pass before, which this buffer has not had yet, are due and don't wait. */
+static struct CleanupQueue *CstHeldChanges = NULL;
+
+static BOOL CstEntryShown( struct CleanupQueue *e)
+{
+  for(int i=0; e->person && i<CstJobCount; i++) {
+    if( CstJobs[i].person == e->person) return TRUE;
+  }
+  return FALSE;
+}
+
+/* A new script pass starts: the changes that the other buffer still waits for are whole. */
+void CstChangesDue()
+{
+  for(struct CleanupQueue *e = CstCleanupQueueViewBuffer; e; e = e->next) e->due = !CstEntryShown( e);
+}
+
+void CstHoldChanges()
+{
+  struct CleanupQueue **link = &CstCleanupQueueDrawBuffer;
+  while( *link) {
+    struct CleanupQueue *e = *link;
+    if( e->due || CstEntryShown( e)) {
+      link = &e->next;
+    } else {
+      *link = e->next;
+      e->next = CstHeldChanges;
+      CstHeldChanges = e;
+    }
+  }
+}
+
+void CstReleaseChanges()
+{
+  struct CleanupQueue **link = &CstHeldChanges;
+  while( *link) link = &(*link)->next;
+  *link = CstCleanupQueueDrawBuffer;
+  CstCleanupQueueDrawBuffer = CstHeldChanges;
+  CstHeldChanges = NULL;
+}
+
 /* The persons of this pass are blitted over the restored draw buffer, in the order recorded (back to front), each with the clean-up
    rectangle that the restore of the pass after next will need; or, when CstRestoreScreen found the buffer unchanged, nothing is. */
 void CstDrawPeople()
@@ -3680,7 +3723,7 @@ void CstUnfreeze() {
 
   struct CleanupQueue *next = CstCleanupQueueDrawBuffer;
   KPrintF("CstUnfreeze: Allocating memory to CstCleanupQueueDrawBuffer\n");
-  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   if(!CstCleanupQueueDrawBuffer) {
     KPrintF("CstUnfreeze: Cannot allocate CleanupQueueDrawBuffer");
     return;
@@ -3696,7 +3739,7 @@ void CstUnfreeze() {
   CstCleanupQueueDrawBuffer->starty = 0;
   next = CstCleanupQueueViewBuffer;
   KPrintF("CstUnfreeze: Allocating memory to CstCleanupQueueViewBuffer\n");
-  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   if(!CstCleanupQueueViewBuffer) {
     KPrintF("CstUnfreeze: Cannot allocate CstCleanupQueueViewBuffer");
     return;
@@ -3840,7 +3883,7 @@ BOOL CstRestoreSnapshot(BPTR fp) {
     FRead(fp, CstBackDrop, 1, size);
 
     struct CleanupQueue *next = CstCleanupQueueDrawBuffer;
-    CstCleanupQueueDrawBuffer = CstAllocVec(sizeof(struct CleanupQueue), MEMF_ANY);
+    CstCleanupQueueDrawBuffer = CstAllocVec(sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
     if (!CstCleanupQueueDrawBuffer) return FALSE;
     CstCleanupQueueDrawBuffer->next = next;
     CstCleanupQueueDrawBuffer->x = 0;
@@ -3852,7 +3895,7 @@ BOOL CstRestoreSnapshot(BPTR fp) {
     CstCleanupQueueDrawBuffer->starty = 0;
 
     next = CstCleanupQueueViewBuffer;
-    CstCleanupQueueViewBuffer = CstAllocVec(sizeof(struct CleanupQueue), MEMF_ANY);
+    CstCleanupQueueViewBuffer = CstAllocVec(sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
     if (!CstCleanupQueueViewBuffer) return FALSE;
     CstCleanupQueueViewBuffer->next = next;
     CstCleanupQueueViewBuffer->x = 0;

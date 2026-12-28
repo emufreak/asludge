@@ -51,6 +51,8 @@ int numCachedFunctions = 0;
 char * * allResourceNames = NULL;
 unsigned char brightnessLevel = 255;
 struct loadedFunction * allRunningFunctions = NULL;
+struct loadedFunction * cutFunction = NULL;		// the function that a long script pass was cut in, NULL when the pass ran to its end
+extern volatile UWORD FrameCounter;
 char * * allUserFunc = NULL;
 BOOL captureAllKeys = FALSE;
 struct eventHandlers * currentEvents = & mainHandlers;
@@ -115,6 +117,17 @@ void completeTimers () {
 	}
 }
 
+/* A script pass that builds a room or a dialog can take seconds. It is cut between two instructions near the end of its second frame, so
+   that the game loop shows a picture (the pointer, the animations, the walkers), and runSludge goes on from there in the next pass. The beam
+   lines leave the loop time to reach its wait for the end of this frame: a cut after it costs a frame, so that is only for a pass whose
+   built-ins stepped over the lines twice. */
+static inline BOOL passTooLong () {
+	if (! FrameCounter) return FALSE;
+	if (FrameCounter > 2) return TRUE;
+	ULONG line = (*(volatile ULONG *) 0xDFF004 >> 8) & 0x1ff;
+	return line >= 250 && line < 298;
+}
+
 BOOL continueFunction (struct loadedFunction * fun) {
 	BOOL keepLooping = TRUE;
 	BOOL advanceNow;
@@ -127,6 +140,10 @@ BOOL continueFunction (struct loadedFunction * fun) {
 	}
 
  	while (keepLooping) {
+		if (passTooLong ()) {
+			cutFunction = fun;
+			return TRUE;
+		}
 		advanceNow = TRUE;
 		param = fun -> compiledLines[fun -> runThisLine].param;
 		com = fun -> compiledLines[fun -> runThisLine].theCommand;
@@ -563,6 +580,8 @@ void freezeSubs () {
 
 BOOL handleInput () {
 	//Amiga Todo: import more from orig code and adjust
+
+	if (cutFunction) return runSludge ();	// the scripts are in the middle of a pass: no event starts until it is over
 
 	if (! overRegion) getOverRegion ();
 
@@ -1023,7 +1042,15 @@ void restartFunction (struct loadedFunction * fun) {
 BOOL runSludge () {
 
 	struct loadedFunction * thisFunction = allRunningFunctions;
-	struct loadedFunction * nextFunction;
+	static struct loadedFunction * nextFunction;	// kept while a pass is cut
+
+	if (cutFunction) {		// first the rest of the function that was cut, then the threads after it: the order of an uncut pass
+		thisFunction = cutFunction;
+		cutFunction = NULL;
+		if (! continueFunction (thisFunction)) return FALSE;
+		if (cutFunction) return TRUE;
+		thisFunction = nextFunction;
+	} else CstChangesDue ();
 
 	while (thisFunction) {
 		nextFunction = thisFunction -> next;
@@ -1046,6 +1073,7 @@ BOOL runSludge () {
 				}
 				if (! continueFunction (thisFunction))
 					return FALSE;
+				if (cutFunction) return TRUE;
 			}
 		}
 
@@ -1081,15 +1109,17 @@ void sludgeDisplay () {
 	// (the swap of the buffers is the game loop's, right after its wait for the end of the frame: main_sludge.c)
 	CstShakePass();		// (A13) the camera shake's offset for the buffer drawn now (its persons' sprites are placed with it)
 	CstParticlesPass();	// (A11) the buffer to draw loses last time's particles, before anything is put back into it
-	CstBuildScaledSprites();
+	if (! cutFunction) CstBuildScaledSprites();		// (a cut pass may still be adding the room's persons)
     if( varfadeOut) CstFadeOut();
     if( varfadeIn) CstFadeIn();
 	CstFadeTableLog();	// (A12) the line of a table fade that has ended
 	displayCursor();
 	drawPeople();		// works out the persons' pictures and places, and records the ones the blitter draws (A7.1)
 	CstHwSpriteEnd();	// (A13) the persons' hardware sprites get their channels (shared when there are more than five)
+	if (cutFunction) CstHoldChanges();	// half-made boxes and rooms are not shown
 	CstRestoreScreen();	// puts the backdrop back under last time's persons, unless nothing changed
 	CstDrawPeople();	// blits the recorded persons
+	if (cutFunction) CstReleaseChanges();
 	CstParticlesDraw();	// (A11) a particle effect's squares, in front of everything
 }
 

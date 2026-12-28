@@ -222,7 +222,7 @@ BOOL loadGame (char * fname) {
 	AvailMem(MEMF_CHIP), AvailMem(MEMF_FAST), AvailMem(MEMF_LARGEST));
 
 	deleteAnim(mouseCursorAnim);
-	mouseCursorAnim = CstAllocVec( sizeof( struct personaAnimation), MEMF_ANY);
+	mouseCursorAnim = CstAllocVec( sizeof( struct personaAnimation), MEMF_ANY | MEMF_CLEAR);	// cleared: the pointer is drawn while loadAnim reads the bank (CsiKeepPointer)
 	if (! mouseCursorAnim) {
 		KPrintF("loadGame: Cannot allocate memory");
 		return FALSE;
