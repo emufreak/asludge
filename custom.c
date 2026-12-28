@@ -2610,6 +2610,17 @@ static BOOL CstPeoplePartial = FALSE;   /* this pass restores and draws only wha
 static BOOL CstCheckArmed = FALSE;      /* a buffer is checked once the restore has had something to do: before the first backdrop it holds whatever the memory held */
 #endif
 
+/* A room build queues the whole screen again and again, and all the copies come from the same backdrop: one that a later entry covers is
+   not needed (Camp's two buffers took 26 and 24 frames, with nothing moving). */
+static BOOL CstCoveredLater( struct CleanupQueue *e)
+{
+  for(struct CleanupQueue *l = e->next; l; l = l->next) {
+    if( l->startxinbytes <= e->startxinbytes && l->startxinbytes + l->widthinwords*2 >= e->startxinbytes + e->widthinwords*2
+      && l->starty <= e->starty && l->starty + l->height >= e->starty + e->height) return TRUE;
+  }
+  return FALSE;
+}
+
 void CstRestoreScreen()
 {
   volatile struct Custom *custom = (struct Custom*)0xdff000;
@@ -2658,7 +2669,7 @@ void CstRestoreScreen()
       custom->bltdmod = CSTROW-CstCleanupQueueDrawBuffer->widthinwords*2;
       ULONG bltapt = ((ULONG) CstBackDrop) + CstCleanupQueueDrawBuffer->starty*CSTROW + CstCleanupQueueDrawBuffer->startxinbytes;
       ULONG bltdpt = ((ULONG) CstDrawBuffer) + CstCleanupQueueDrawBuffer->starty*CSTROW + CstCleanupQueueDrawBuffer->startxinbytes;
-      for(int i=0;i<5;i++) //ToDo other numbers of Bitplanes
+      for(int i = CstCoveredLater( CstCleanupQueueDrawBuffer) ? 5 : 0;i<5;i++) //ToDo other numbers of Bitplanes
       {
         custom->bltapt = (APTR) bltapt;
         custom->bltdpt = (APTR) bltdpt;
