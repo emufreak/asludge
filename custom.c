@@ -587,7 +587,7 @@ static BOOL CstPoolRefill( int class) {
     return TRUE;
 }
 
-static APTR CstPoolAlloc( ULONG bytesize) {
+static APTR CstPoolAlloc( ULONG bytesize, ULONG requirements) {
     int class = bytesize <= 8 ? 0 : bytesize <= 16 ? 1 : bytesize <= 24 ? 2 : bytesize <= 40 ? 3 : 4;
     ULONG block = CstPoolBlock[class];
     if( !CstPoolFree[class] && !CstPoolRefill( class)) {
@@ -596,6 +596,9 @@ static APTR CstPoolAlloc( ULONG bytesize) {
     }
     UBYTE *b = CstPoolFree[class];
     CstPoolFree[class] = (UBYTE *) *(ULONG *) (b + 4);
+    if( requirements & MEMF_CLEAR) {      /* a block that is used again holds what was in it; its end marker goes in after this */
+        for( ULONG offset = 4; offset < block; offset += 4) *(ULONG *) (b + offset) = 0;
+    }
     *(ULONG *) b = CST_POOL_MAGIC | (block << 8) | bytesize;
     *(ULONG *) (b + 4 + bytesize) = 0xBEEFDEADUL;
     return b + 4;
@@ -733,7 +736,7 @@ APTR CstAllocVec( ULONG bytesize, ULONG requirements ) {
     profAllocs++;
 #endif
 #ifdef CST_POOL
-    if( requirements == MEMF_ANY && bytesize <= CST_POOL_LARGE - 8) return CstPoolAlloc( bytesize);
+    if( !(requirements & ~MEMF_CLEAR) && bytesize <= CST_POOL_LARGE - 8) return CstPoolAlloc( bytesize, requirements);
 #endif
     UBYTE *retval = AllocVec( bytesize+8, requirements );
 
