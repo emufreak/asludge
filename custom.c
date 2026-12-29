@@ -3091,7 +3091,7 @@ static BOOL CstMeetsHeld( BOOL all)
 }
 
 /* A room build queues the whole screen again and again, and all the copies come from the same backdrop: one that a later entry covers is
-   not needed (Camp's two buffers took 23 frames each, with nothing moving). Only a change of the backdrop is sure to be put back whole. */
+   not needed. */
 static BOOL CstCoveredLater( struct CleanupQueue *e)
 {
   for(struct CleanupQueue *l = e->next; l; l = l->next) {
