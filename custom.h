@@ -33,6 +33,7 @@ void CstFadeOut();
 void CstStartFadeIn( int count);
 void CstScaleChanged( int horizon, int divide);
 void CstBuildScaledSprites();
+BOOL CstEntryShown( struct CleanupQueue *e);
 void CstChangesDue();
 void CstHoldChanges();
 void CstReleaseChanges();

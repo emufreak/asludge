@@ -2941,8 +2941,6 @@ CSTINLINE void CstRecordPerson( struct sprite *single, struct onScreenPerson *pe
   job->extra = person ? (UWORD) person->extra : 0;
 }
 
-static BOOL CstEntryShown( struct CleanupQueue *e);
-
 /* Does the draw buffer hold exactly what the persons of this pass would make of the backdrop? */
 static BOOL CstPeopleUnchanged()
 {
@@ -3327,7 +3325,7 @@ static void CstDirtyCheck()
 /* A script pass that was cut (sludger.c) has perhaps drawn half a text box, or pasted a person that is gone now. What it changed waits until
    the pass is over: the draw buffer's rectangles that belong to no person of this display are taken out of its queue before the restore,
    and go back into it after the drawing. The changes of the pass before, which this buffer has not had yet, are due and don't wait. */
-static BOOL CstEntryShown( struct CleanupQueue *e)
+BOOL CstEntryShown( struct CleanupQueue *e)
 {
   for(int i=0; e->person && i<CstJobCount; i++) {
     if( CstJobs[i].person == e->person) return TRUE;
