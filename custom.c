@@ -2941,6 +2941,8 @@ CSTINLINE void CstRecordPerson( struct sprite *single, struct onScreenPerson *pe
   job->extra = person ? (UWORD) person->extra : 0;
 }
 
+static BOOL CstEntryShown( struct CleanupQueue *e);
+
 /* Does the draw buffer hold exactly what the persons of this pass would make of the backdrop? */
 static BOOL CstPeopleUnchanged()
 {
@@ -2952,7 +2954,7 @@ static BOOL CstPeopleUnchanged()
     return FALSE;
   }
   for(struct CleanupQueue *entry = CstCleanupQueueDrawBuffer; entry; entry = entry->next) {
-    if( !entry->person) return FALSE;      /* a change of the backdrop that the buffer has not had yet */
+    if( !CstEntryShown( entry)) return FALSE;      /* a change of the backdrop, or a person that is gone, that the buffer has not had yet */
   }
   for(int i=0; i<CstJobCount; i++) {
     struct CstJob *job = &CstJobs[i];
@@ -3070,12 +3072,14 @@ CSTINLINE BOOL CstEntryStays( struct CleanupQueue *e)
 
 /* A cut pass (CstHoldChanges): does anything that would be put back from the backdrop or drawn meet what the pass has changed so far? The
    backdrop is half-made there. Then the draw buffer is left as it is and not shown: the last whole picture stays until the pass is over
-   or nothing is in the way. (all: everything is drawn; else only what CstPeoplePartly chose.) */
+   or nothing is in the way. (all: everything is drawn; else only what CstPeoplePartly chose.) The same for a person that the pass has taken
+   away: its last two pictures are still in the two buffers, and showing these in turn would make it flicker. */
 static struct CleanupQueue *CstHeldChanges = NULL;
 
 static BOOL CstMeetsHeld( BOOL all)
 {
   for(struct CleanupQueue *h = CstHeldChanges; h; h = h->next) {
+    if( h->person) return TRUE;
     struct CstRect held, own;
     held.x0 = h->startxinbytes >> 1;
     held.x1 = held.x0 + (WORD) h->widthinwords - 1;
