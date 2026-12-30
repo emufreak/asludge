@@ -68,6 +68,7 @@ void freeCostumeList (struct persona * p);
 struct personaAnimation * copyAnim (struct personaAnimation * orig);
 struct personaAnimation * createPersonaAnim (int num, struct variableStack **stacky);
 void deleteAnim (struct personaAnimation * orig);
+void agePeople ();
 void drawPeople ();
 BOOL doBorderStuff (struct onScreenPerson * moveMe);
 struct onScreenPerson * findPerson (int v);

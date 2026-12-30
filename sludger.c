@@ -1104,6 +1104,16 @@ void saveHandlers (BPTR fp) {
 	put2bytes (currentEvents -> spaceFunction,			fp);
 }
 
+/* A frame of game time that is not drawn (25 pictures a second: CstFrameStep in custom.c): what sludgeDisplay moves on, the walkers and the scripts */
+void skipFrame () {
+	if (cutFunction) return;	// the scripts are still in the frame that was drawn
+	if (varfadeOut) CstFadeOut ();
+	if (varfadeIn) CstFadeIn ();
+	agePeople ();
+	walkAllPeople ();
+	runSludge ();
+}
+
 void sludgeDisplay () {
   	volatile struct Custom *custom = (struct Custom*)0xdff000;
 	// (the swap of the buffers is the game loop's, right after its wait for the end of the frame: main_sludge.c)

@@ -162,10 +162,15 @@ int main_sludge(int argc, char *argv[])
 		CsiCheckInput();
 		walkAllPeople();
 		handleInput();
+		for (int frame = 1; frame < CstFrameStep && !weAreDoneSoQuit; frame ++) skipFrame ();
 		//custom->color[0] = 0x000;
 		//WaitVbl();
-        CstFrameStats (FrameCounter > 0);
+        CstFrameStats (FrameCounter);
         CstCountFrame ();   // the frames per second that getFramesPerSecond () returns
+		if (FrameCounter + 1 < CstFrameStep) {	// 25 pictures a second: the pass has two frames, and this is still the first
+			while (FrameCounter + 1 < CstFrameStep) {}
+			CsiKeepPointer ();	// the pointer moves 50 times a second all the same
+		}
         FrameCounter = 2;
 		PROF_ENTER (PFC_WAIT);
 		while( FrameCounter < gameSettings.refreshRate)

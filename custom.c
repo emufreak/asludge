@@ -42,6 +42,8 @@
 #include "zbuffer.h"
 #include "profile.h"
 #include "sludger.h"
+#include "language.h"         /* gameSettings */
+#include "stringy.h"
 #include "fileset.h"          /* (A11) openFileFromNum, finishAccess: the particle file */
 
 extern struct loadedFunction *allRunningFunctions;   /* sludger.c: the script threads */
@@ -600,7 +602,7 @@ static APTR CstPoolAlloc( ULONG bytesize, ULONG requirements) {
         for( ULONG offset = 4; offset < block; offset += 4) *(ULONG *) (b + offset) = 0;
     }
     *(ULONG *) b = CST_POOL_MAGIC | (block << 8) | bytesize;
-    *(ULONG *) (b + 4 + bytesize) = 0xBEEFDEADUL;
+    *(ULONG *) (b + 4 + ((bytesize + 1) & ~1UL)) = 0xBEEFDEADUL;     /* (at an even address: a 68000 stops at a long word at an odd one) */
     return b + 4;
 }
 
@@ -609,7 +611,7 @@ static void CstPoolFreeBlock( UBYTE *b) {
     ULONG block = (header >> 8) & 0xff;
     ULONG bytesize = header & 0xff;
     static UWORD reported = 0;
-    if( *(ULONG *) (b + 4 + bytesize) != 0xBEEFDEADUL && reported < 20) {
+    if( *(ULONG *) (b + 4 + ((bytesize + 1) & ~1UL)) != 0xBEEFDEADUL && reported < 20) {
         reported++;
         KPrintF("CstFreeVec: pooled block of %ld bytes overflowed\n", (long) bytesize);
     }
@@ -1015,9 +1017,9 @@ static void CstForgetSavedAreas() {
 
 /* To measure the game loop: after the work of a pass, note the raster line it ended on, and every 100 passes write one line to
    the log: the lines the work took on average and at most (a frame is 313 lines, 64 microseconds each) and the number of
-   passes that ran over a frame, which the loop then waits one more frame for. `overran` says that the frame interrupt came while
-   the pass was working. */
-void CstFrameStats( BOOL overran)
+   passes that ran over a frame, which the loop then waits one more frame for. `frames` is the number of frame interrupts that came
+   while the pass was working. (With 25 pictures a second a pass has two frames, 626 lines: CstFrameStep.) */
+void CstFrameStats( UWORD frames)
 {
   static UWORD passes, overruns, longest;
   static ULONG total;
@@ -1025,15 +1027,17 @@ void CstFrameStats( BOOL overran)
   if( !KLogOn) return;     /* DEBUGMODE=0: the statistics have no reader, and the thread and free list walks cost time */
   UWORD line = (*(volatile ULONG *) 0xDFF004 >> 8) & 0x1ff;
   UWORD used = line >= CSTFRAMESTART ? line - CSTFRAMESTART : line + CSTFRAMELINES - CSTFRAMESTART;   /* before or after the next start line */
-  if( overran) {
+  if( frames >= CstFrameStep) {
     overruns++;
   } else {
+    if( frames && line != CSTFRAMEIRQ && line != CSTFRAMEIRQ + 1) used += CSTFRAMELINES;     /* the second frame of the pass */
     total += used;
     if( used > longest) longest = used;
   }
   if( ++passes == CSTSTATPASSES) {
-    KPrintF("FRAME: %ld passes, the work took %ld lines on average and %ld at most (of 313), %ld ran over a frame\n",
-            (long) CSTSTATPASSES, (long) (total / (CSTSTATPASSES - overruns > 0 ? CSTSTATPASSES - overruns : 1)), (long) longest, (long) overruns);
+    KPrintF("FRAME: %ld passes, the work took %ld lines on average and %ld at most (of %ld), %ld ran over a frame\n",
+            (long) CSTSTATPASSES, (long) (total / (CSTSTATPASSES - overruns > 0 ? CSTSTATPASSES - overruns : 1)), (long) longest,
+            (long) CSTFRAMELINES * CstFrameStep, (long) overruns);
     KPrintF("DRAW: persons blitted in %ld passes, the buffer left alone in %ld", (long) CstPassesDrawn, (long) CstPassesSkipped);
     /* (A7.2; KPrintF formats into 128 bytes on the stack: a longer line overwrites the return address, so this is a line of its own) */
     KPrintF("DRAWN: %ld passes in part, %ld of %ld persons blitted, %ld cut to the change", (long) CstPassesPartly, (long) CstPersonsBlitted,
@@ -1093,6 +1097,64 @@ void CstCountFrame()
     passes = 0;
     secondStart += elapsed;
   }
+}
+
+/* ---- 50 or 25 pictures a second ------------------------------------------------------------------------------------------ */
+
+/* The game counts its time in frames of a fiftieth of a second. A processor slower than the A1200's (a plain 68000) shows every second
+   one: a pass of the game loop then moves the game on by two frames and has two frames of time for it (main_sludge.c), so everything keeps
+   its speed. The A1200 and all that is faster show every frame, also where the A1200 can't hold them. */
+UWORD CstFrameStep = 1;         /* the frames of game time in a pass: 1 (50 pictures a second) or 2 (25) */
+
+#define CSTA1200CLOCKS 690      /* what CstTimeProcessor () measures on an A1200 (68EC020 at 14 MHz, chip RAM only) */
+#define CSTSLOWCPU 70           /* below this many percent of an A1200: 25 pictures a second */
+
+/* How long the processor takes for a fixed piece of work, in colour clocks (0.28 us, 227 a raster line). The work is what the game does
+   most: words read, changed and written back, and code that is longer than a 68020's instruction cache. It is timed at the top of the
+   frame, where no bitplane takes the bus whatever screen is open, and four times: the shortest counts. The interrupts are off for it, about
+   a millisecond, from the end of the frame before: the system's own work at the top of the frame takes a 68000 more lines than there are. */
+#define CSTLINE() ((*(volatile ULONG *) 0xDFF004 >> 8) & 0x1ff)
+static ULONG CstBeamClock() {
+  ULONG beam;
+  do beam = *(volatile ULONG *) 0xDFF004 & 0x1ffff; while( (beam & 0xff) < 4);     /* (the first clocks of a line still read as the line before) */
+  return (beam >> 8) * 227 + (beam & 0xff);
+}
+
+static ULONG CstTimeProcessor() {
+  static volatile ULONG data[2];
+  ULONG best = 0xffff;
+  for( int i=0; i<4; i++) {
+    while( CSTLINE() < 200) {}
+    while( CSTLINE() < 304) {}
+    Disable();
+    while( CSTLINE() > 200) {}
+    ULONG start = CstBeamClock();
+    __asm volatile (
+      ".rept 64\n"
+      "move.l (%0),%%d0\n"
+      "add.l %%d0,%%d1\n"
+      "lsr.l #3,%%d0\n"
+      "move.l %%d1,4(%0)\n"
+      ".endr\n" : : "a" (data) : "d0", "d1", "memory", "cc");
+    ULONG took = CstBeamClock() - start;
+    Enable();
+    if( took < best) best = took;
+  }
+  return best ? best : 1;
+}
+
+/* Called once at the start, while the Shell can still be written to. gamedata.ini may say FRAMERATE=50 or 25 itself. */
+void CstChooseFrameRate() {
+  char text[120];
+  ULONG clocks = CstTimeProcessor();
+  int percent = (int) (CSTA1200CLOCKS * 100 / clocks);
+  int rate = gameSettings.frameRate;
+  if( rate != 50 && rate != 25) rate = percent < CSTSLOWCPU ? 25 : 50;
+  CstFrameStep = 50 / rate;
+  sprintf( text, "Processor: %d percent of an Amiga 1200's speed, %d frames a second%s\n", percent, rate, gameSettings.frameRate == rate ? " (gamedata.ini)" : "");
+  Write( Output(), (APTR) text, strlen( text));
+  KPrintF("%s", text);
+  KPrintF("Processor: %ld colour clocks", (long) clocks);
 }
 
 /* ---- The Copper list ------------------------------------------------------------------------------------------------ */
@@ -3331,10 +3393,13 @@ static BOOL CstEntryShown( struct CleanupQueue *e)
   return FALSE;
 }
 
-/* A new script pass starts: the changes that the other buffer still waits for are whole. */
+/* A new script pass starts: the changes that the other buffer still waits for are whole. (So are those of this buffer, when no picture was
+   drawn since the script pass before: CstFrameStep.) */
 void CstChangesDue()
 {
   for(struct CleanupQueue *e = CstCleanupQueueViewBuffer; e; e = e->next) e->due = !CstEntryShown( e);
+  if( CstFrameStep == 1) return;
+  for(struct CleanupQueue *e = CstCleanupQueueDrawBuffer; e; e = e->next) e->due = !CstEntryShown( e);
 }
 
 void CstHoldChanges()

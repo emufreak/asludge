@@ -15,6 +15,8 @@
 #include <proto/mathieeesingtrans.h>
 #include <libraries/mathieeesp.h>
 #include "main_sludge.h"
+#include "custom.h"
+#include "language.h"
 #define EMULATOR
 
 volatile UWORD FrameCounter = 0;   // counted by the vertical-blank interrupt server (interruptHandler) and waited on in main_sludge: must be volatile, or -O1 turns the wait into an endless loop
@@ -273,6 +275,8 @@ int main(int argc, char *argv[]) {
 	KPrintF(" debugger from Amiga Test 045!\n");
 
 	Write(Output(), (APTR)"Hello console Test 045!\n", 25);
+	readSettings (Open ("gamedata.ini", MODE_OLDFILE));	/* (initSludge reads them again, when it knows the game's name) */
+	CstChooseFrameRate ();	/* 50 or 25 pictures a second */
 	Delay(50);
 
 

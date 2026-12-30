@@ -74,6 +74,7 @@ BOOL initSludge (char *);
 void pauseFunction (struct loadedFunction * fun);
 struct loadedFunction *preloadNewFunctionNum (unsigned int funcNum);
 void saveHandlers (BPTR fp);
+void skipFrame ();
 void sludgeDisplay ();
 BOOL stackSetByIndex (struct variableStack * vS, unsigned int theIndex, const struct variable * va);
 int startNewFunctionLoaded (struct loadedFunction * newFunc, unsigned int numParamsExpected, struct loadedFunction * calledBy, struct variableStack ** vStack, BOOL returnSommet);

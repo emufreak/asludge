@@ -383,6 +383,60 @@ BOOL doBorderStuff (struct onScreenPerson * moveMe) {
     return TRUE;
 }
 
+/* A person's animation starts at its first frame ... */
+static void startAnim (struct onScreenPerson * thisPerson, struct personaAnimation * myAnim) {
+	thisPerson -> lastUsedAnim = myAnim;
+	thisPerson -> frameNum = 0;
+	thisPerson -> frameTick = myAnim -> frames[0].howMany;
+	if (myAnim -> frames[thisPerson -> frameNum].noise > 0) {
+		startSound(myAnim -> frames[thisPerson -> frameNum].noise, FALSE);
+		thisPerson -> frameNum ++;
+		thisPerson -> frameNum %= thisPerson -> myAnim -> numFrames;
+		thisPerson -> frameTick = thisPerson -> myAnim -> frames[thisPerson -> frameNum].howMany;
+	} else if (myAnim -> frames[thisPerson -> frameNum].noise) {
+		startNewFunctionNum (- myAnim -> frames[thisPerson -> frameNum].noise, 0, NULL, noStack, TRUE);
+		thisPerson -> frameNum ++;
+		thisPerson -> frameNum %= thisPerson -> myAnim -> numFrames;
+		thisPerson -> frameTick = thisPerson -> myAnim -> frames[thisPerson -> frameNum].howMany;
+	}
+}
+
+/* ... and goes on by a frame of game time. */
+static void stepAnim (struct onScreenPerson * thisPerson, struct personaAnimation * myAnim) {
+	if (! -- thisPerson -> frameTick) {
+		thisPerson -> frameNum ++;
+		thisPerson -> frameNum %= thisPerson -> myAnim -> numFrames;
+		thisPerson -> frameTick = thisPerson -> myAnim -> frames[thisPerson -> frameNum].howMany;
+		if (thisPerson -> show && myAnim && myAnim -> frames) {
+			if (myAnim -> frames[thisPerson -> frameNum].noise > 0) {
+				startSound(myAnim -> frames[thisPerson -> frameNum].noise, FALSE);
+				thisPerson -> frameNum ++;
+				thisPerson -> frameNum %= thisPerson -> myAnim -> numFrames;
+				thisPerson -> frameTick = thisPerson -> myAnim -> frames[thisPerson -> frameNum].howMany;
+			} else if (myAnim -> frames[thisPerson -> frameNum].noise) {
+				startNewFunctionNum (- myAnim -> frames[thisPerson -> frameNum].noise, 0, NULL, noStack, TRUE);
+				thisPerson -> frameNum ++;
+				thisPerson -> frameNum %= thisPerson -> myAnim -> numFrames;
+				thisPerson -> frameTick = thisPerson -> myAnim -> frames[thisPerson -> frameNum].howMany;
+			}
+		}
+	}
+}
+
+/* What drawPeople moves on in a frame that is not drawn (25 pictures a second, skipFrame in sludger.c). */
+void agePeople () {
+	struct personaAnimation * myAnim = NULL;
+
+	shufflePeople ();
+	for (struct onScreenPerson * thisPerson = allPeople; thisPerson; thisPerson = thisPerson -> next) {
+		if (thisPerson -> show) {
+			myAnim = thisPerson -> myAnim;
+			if (myAnim != thisPerson -> lastUsedAnim) startAnim (thisPerson, myAnim);
+		}
+		stepAnim (thisPerson, myAnim);
+	}
+}
+
 void drawPeople () {
 
 	CstHwSpriteBegin ();
@@ -398,20 +452,7 @@ void drawPeople () {
 			myAnim = thisPerson -> myAnim;
 			if (myAnim != thisPerson -> lastUsedAnim) {
 				thisPerson -> samePosCount = 0;
-				thisPerson -> lastUsedAnim = myAnim;
-				thisPerson -> frameNum = 0;
-				thisPerson -> frameTick = myAnim -> frames[0].howMany;
-				if (myAnim -> frames[thisPerson -> frameNum].noise > 0) {
-					startSound(myAnim -> frames[thisPerson -> frameNum].noise, FALSE);
-					thisPerson -> frameNum ++;
-					thisPerson -> frameNum %= thisPerson -> myAnim -> numFrames;
-					thisPerson -> frameTick = thisPerson -> myAnim -> frames[thisPerson -> frameNum].howMany;
-				} else if (myAnim -> frames[thisPerson -> frameNum].noise) {
-					startNewFunctionNum (- myAnim -> frames[thisPerson -> frameNum].noise, 0, NULL, noStack, TRUE);
-					thisPerson -> frameNum ++;
-					thisPerson -> frameNum %= thisPerson -> myAnim -> numFrames;
-					thisPerson -> frameTick = thisPerson -> myAnim -> frames[thisPerson -> frameNum].howMany;
-				}
+				startAnim (thisPerson, myAnim);
 			} else {
 				if(thisPerson->x == thisPerson->oldx && thisPerson->y == thisPerson->oldy && myAnim->numFrames == 1)
 				{
@@ -448,24 +489,7 @@ void drawPeople () {
 				}
 			}
 		}
-		if (! -- thisPerson -> frameTick) {
-			thisPerson -> frameNum ++;
-			thisPerson -> frameNum %= thisPerson -> myAnim -> numFrames;
-			thisPerson -> frameTick = thisPerson -> myAnim -> frames[thisPerson -> frameNum].howMany;
-			if (thisPerson -> show && myAnim && myAnim -> frames) {
-				if (myAnim -> frames[thisPerson -> frameNum].noise > 0) {
-					startSound(myAnim -> frames[thisPerson -> frameNum].noise, FALSE);
-					thisPerson -> frameNum ++;
-					thisPerson -> frameNum %= thisPerson -> myAnim -> numFrames;
-					thisPerson -> frameTick = thisPerson -> myAnim -> frames[thisPerson -> frameNum].howMany;
-				} else if (myAnim -> frames[thisPerson -> frameNum].noise) {
-					startNewFunctionNum (- myAnim -> frames[thisPerson -> frameNum].noise, 0, NULL, noStack, TRUE);
-					thisPerson -> frameNum ++;
-					thisPerson -> frameNum %= thisPerson -> myAnim -> numFrames;
-					thisPerson -> frameTick = thisPerson -> myAnim -> frames[thisPerson -> frameNum].howMany;
-				}
-			}
-		}
+		stepAnim (thisPerson, myAnim);
 		thisPerson = thisPerson -> next;
 	}
 }

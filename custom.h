@@ -26,7 +26,9 @@ void CstCreateZBufferLayer (BYTE *zbufferdata, UWORD x, UWORD y, UWORD width, UW
 void CstDisplayCursor(UWORD x, UWORD y, UWORD height, UBYTE *spritedata);
 void CstDrawBackdrop();
 void CstFadeIn();
-void CstFrameStats( BOOL overran);
+void CstFrameStats( UWORD frames);
+extern UWORD CstFrameStep;
+void CstChooseFrameRate();
 void CstLeakDump( void);        /* LEAKTRACK builds only: printConsole ("LEAKS") */
 void CstCountFrame();
 void CstFadeOut();

@@ -74,18 +74,21 @@ void readIniFile (char * filename) {
 	char * langName = getPrefsFilename (copyString (filename));
 
 	langName = joinStrings ("/", langName);
-	BPTR fp = Open(langName,MODE_OLDFILE);
+	readSettings (Open(langName,MODE_OLDFILE));
+	CstFreeVec(langName);
+	KLogOn = gameSettings.debugMode;
+}
 
+/* The settings of an open ini file (0: the defaults), which is closed. */
+void readSettings (BPTR fp) {
 	gameSettings.languageID = 0;
 	gameSettings.userFullScreen = TRUE; //Always fullscreen on AMIGA
 	gameSettings.refreshRate = 0;
+	gameSettings.frameRate = 0;
 	gameSettings.antiAlias = 1;
 	gameSettings.fixedPixels = FALSE;
 	gameSettings.noStartWindow = FALSE;
 	gameSettings.debugMode = TRUE;   /* on the Amiga DEBUGMODE=0 means no log at all (KPrintF); the default is the log, as all tests expect */
-
-	CstFreeVec(langName);
-	langName = NULL;
 
 	if (fp) {
 		char lineSoFar[257] = "";
@@ -121,6 +124,10 @@ void readIniFile (char * filename) {
 					else if (strcmp (lineSoFar, "REFRESH") == 0)
 					{
 						gameSettings.refreshRate = stringToInt (secondSoFar);
+					}
+					else if (strcmp (lineSoFar, "FRAMERATE") == 0)
+					{
+						gameSettings.frameRate = stringToInt (secondSoFar);
 					}
 					else if (strcmp (lineSoFar, "ANTIALIAS") == 0)
 					{
@@ -164,7 +171,6 @@ void readIniFile (char * filename) {
 
 		Close(fp);
 	}
-	KLogOn = gameSettings.debugMode;
 }
 
 unsigned int stringToInt (char * s) {
