@@ -15,7 +15,7 @@
 #include "people.h"
 #include "region.h"
 #include "savedata.h"
-#include "sound_nosound.h"
+#include "sound.h"
 #include "sprbanks.h"
 #include "sludger.h"
 #include "statusba.h"
@@ -97,7 +97,8 @@ int paramNum[] = {-1, 0, 1, 1, -1, -1, 1, 4, 4, 1, 0, 0, 8, -1,		// SAY -> MOVEM
 	1, 0, 0, 0,									// particlesLoad, particlesStart, particlesStop, particlesFree
 	1, 3, 0, 0,									// fadeTableLoad, fadeTableStart, fadeTableRatio, fadeTableTicks
 	3, 0,										// cameraShake, cameraShakeStop
-	4											// setColour
+	4,											// setColour
+	0, 2, 5, 3									// musicPlaying, fadeMusic, playSoundOn, fadeSound
 };
 
 #pragma mark -
@@ -3121,6 +3122,52 @@ builtIn(setColour)
 	return BR_CONTINUE;
 }
 
+//musicPlaying(): TRUE while a song plays. A song that doesn't loop ends by itself, a fade to silence ends one, too. Audio, stage 1.
+builtIn(musicPlaying)
+{
+	UNUSEDALL
+	setVariable (&fun -> reg, SVT_INT, musicIsPlaying ());
+	return BR_CONTINUE;
+}
+
+//fadeMusic( volume, ticks ): the song's volume slides to volume (0 to 255) in so many 1/50 s; at 0 the song is over
+builtIn(fadeMusic)
+{
+	UNUSEDALL
+	int v[2];
+	if (! popIntegers (fun, 2, v)) return BR_ERROR;
+	fadeMOD (v[0], v[1]);
+	return BR_CONTINUE;
+}
+
+//playSoundOn( file, part, channel, volume, pitch ): plays a sample on one of Paula's channels (0 and 3 left, 1 and 2 right), in place of
+//what played there; volume 0 to 255, pitch in percent (100: as it is). While a song plays, the channel is the one that the song lends
+//instead: its first for part 1, its second for part 2 (the second of two sounds that start together). The song gets it back afterwards.
+//FALSE if it can't be heard: no such file, no channel lent, or a sample that loops while a song plays.
+builtIn(playSoundOn)
+{
+	UNUSEDALL
+	int v[4], fileNumber;
+	if (! popIntegers (fun, 4, v)) return BR_ERROR;
+	if (! getValueType(&fileNumber, SVT_FILE, &fun -> stack -> thisVar)) return BR_ERROR;
+	trimStack (&fun -> stack);
+	setVariable (&fun -> reg, SVT_INT, playSoundOn (fileNumber, v[0], v[1], v[2], v[3]));
+	return BR_CONTINUE;
+}
+
+//fadeSound( file, volume, ticks ): a sample's volume slides to volume (0 to 255) in so many 1/50 s, wherever it plays. At 0 it goes on,
+//silently: stopSound ends it
+builtIn(fadeSound)
+{
+	UNUSEDALL
+	int v[2], fileNumber;
+	if (! popIntegers (fun, 2, v)) return BR_ERROR;
+	if (! getValueType(&fileNumber, SVT_FILE, &fun -> stack -> thisVar)) return BR_ERROR;
+	trimStack (&fun -> stack);
+	fadeSound (fileNumber, v[0], v[1]);
+	return BR_CONTINUE;
+}
+
 #define FUNC(special,name)		{builtIn_ ## name},
 static struct builtInFunctionData builtInFunctionArray[] =
 {
@@ -3316,6 +3363,10 @@ FUNC (TRUE, fadeTableTicks)
 FUNC (TRUE, cameraShake)
 FUNC (TRUE, cameraShakeStop)
 FUNC (TRUE, setColour)
+FUNC (TRUE, musicPlaying)
+FUNC (TRUE, fadeMusic)
+FUNC (TRUE, playSoundOn)
+FUNC (TRUE, fadeSound)
 };
 #undef FUNC
 

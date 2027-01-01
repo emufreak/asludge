@@ -36,6 +36,7 @@
 #include <hardware/intbits.h>
 
 #include "custom.h"
+#include "custom_sound.h"
 #include "moreio.h"
 #include "gamefile.h"
 #include "support/gcc8_c_support.h"
@@ -1160,6 +1161,7 @@ UWORD * CstCreateCopperlist( int width) {
   cl = CstCopyLongs( cl, CstClBitplanes, 10);
   CstClColor = (UWORD *) cl;
   cl = CstCopyLongs( cl, CstClColorTemplate, 32);
+  cl = CstSoundCopper( cl);     /* the audio DMA of the notes that begin (custom_sound.c): outside the tail, which is written again */
   CstCopperTail = cl;
   CstCopperWidth = width;
   CstSplitCount = 0;
@@ -2173,6 +2175,7 @@ void CstFreeBuffer( ) {
   CstPartFreeLater();
   if( CstDrawBuffer) CstFreeVec( (UBYTE *) CstDrawBuffer - CSTROW);     /* (A13) the buffers start a row of border earlier (CstReserveBackdrop); */
   if( CstViewBuffer) CstFreeVec( (UBYTE *) CstViewBuffer - CSTROW);     /* freeing the pointer itself left them to Exec as "corruption" */
+  CstSoundCopperGone();
   if( CstCopperList) CstFreeVec(CstCopperList);
   if( CstBackDrop) CstFreeVec(CstBackDrop);
   if( CstBackDropBackup) CstFreeVec(CstBackDropBackup);

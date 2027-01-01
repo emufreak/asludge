@@ -13,7 +13,7 @@
 #include "people.h"
 #include "region.h"
 #include "sludger.h"
-#include "sound_nosound.h"
+#include "sound.h"
 #include "statusba.h"
 #include "support/gcc8_c_support.h"
 #include "talk.h"

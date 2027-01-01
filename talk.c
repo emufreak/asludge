@@ -8,7 +8,7 @@
 #include "region.h"
 #include "stringy.h"
 #include "support/gcc8_c_support.h"
-#include "sound_nosound.h"
+#include "sound.h"
 #include "talk.h"
 
 

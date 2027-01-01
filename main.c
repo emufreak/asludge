@@ -14,6 +14,7 @@
 #include <proto/mathieeedoubbas.h>
 #include <proto/mathieeesingtrans.h>
 #include <libraries/mathieeesp.h>
+#include "custom_sound.h"
 #include "main_sludge.h"
 #define EMULATOR
 
@@ -305,7 +306,7 @@ int main(int argc, char *argv[]) {
 
 	custom->cop1lc = (ULONG)copper1;
 
-	custom->dmacon = 0x87ff;
+	custom->dmacon = 0x87f0;	// all but the sound's: the driver switches a channel on when it plays (custom_sound.c)
 
     ULONG counter = 0;
     ULONG endcount;
@@ -321,6 +322,7 @@ int main(int argc, char *argv[]) {
 	}
 
 	AddIntServer( INTB_COPER, vbInt);
+	CstSoundStart();
 
 	KPrintF("Starting main_sludge\n");
 
@@ -334,6 +336,7 @@ int main(int argc, char *argv[]) {
 #endif
 
 	// END
+	CstSoundStop();
 	FreeSystem();
 
 	CloseLibrary((struct Library*)DOSBase);

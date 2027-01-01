@@ -22,3 +22,9 @@ void setSoundLoop (int a, int s, int e);
 void setSoundVolume (int a, int v);
 BOOL startSound (int f, BOOL loopy);
 void stopMOD (int i);
+
+// The Amiga's own (2027-01-01)
+BOOL musicIsPlaying ();
+void fadeMOD (int v, int ticks);
+BOOL playSoundOn (int f, int part, int channel, int v, int pitch);
+void fadeSound (int f, int v, int ticks);
