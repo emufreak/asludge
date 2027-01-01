@@ -4,6 +4,7 @@
 #include <proto/dos.h>
 
 #include "custom.h"
+#include "custom_input.h"
 #include "gamefile.h"
 #include "profile.h"
 #include "support/gcc8_c_support.h"
@@ -130,6 +131,7 @@ ULONG GfRead( void *destination, ULONG count)
 {
   UBYTE *to = destination;
   ULONG total = 0;
+  CsiKeepPointer();
   while( count) {
     ULONG available = (GfCur && GfEnd > GfCur) ? (ULONG) (GfEnd - GfCur) : 0;
     if( available) {

@@ -36,6 +36,7 @@
 #include <hardware/intbits.h>
 
 #include "custom.h"
+#include "custom_sound.h"
 #include "moreio.h"
 #include "gamefile.h"
 #include "support/gcc8_c_support.h"
@@ -587,7 +588,7 @@ static BOOL CstPoolRefill( int class) {
     return TRUE;
 }
 
-static APTR CstPoolAlloc( ULONG bytesize) {
+static APTR CstPoolAlloc( ULONG bytesize, ULONG requirements) {
     int class = bytesize <= 8 ? 0 : bytesize <= 16 ? 1 : bytesize <= 24 ? 2 : bytesize <= 40 ? 3 : 4;
     ULONG block = CstPoolBlock[class];
     if( !CstPoolFree[class] && !CstPoolRefill( class)) {
@@ -596,6 +597,9 @@ static APTR CstPoolAlloc( ULONG bytesize) {
     }
     UBYTE *b = CstPoolFree[class];
     CstPoolFree[class] = (UBYTE *) *(ULONG *) (b + 4);
+    if( requirements & MEMF_CLEAR) {      /* a block that is used again holds what was in it; its end marker goes in after this */
+        for( ULONG offset = 4; offset < block; offset += 4) *(ULONG *) (b + offset) = 0;
+    }
     *(ULONG *) b = CST_POOL_MAGIC | (block << 8) | bytesize;
     *(ULONG *) (b + 4 + bytesize) = 0xBEEFDEADUL;
     return b + 4;
@@ -733,7 +737,7 @@ APTR CstAllocVec( ULONG bytesize, ULONG requirements ) {
     profAllocs++;
 #endif
 #ifdef CST_POOL
-    if( requirements == MEMF_ANY && bytesize <= CST_POOL_LARGE - 8) return CstPoolAlloc( bytesize);
+    if( !(requirements & ~MEMF_CLEAR) && bytesize <= CST_POOL_LARGE - 8) return CstPoolAlloc( bytesize, requirements);
 #endif
     UBYTE *retval = AllocVec( bytesize+8, requirements );
 
@@ -871,7 +875,7 @@ static ULONG CstAreaOffset( struct CstArea *area) {
 /* To queue the copy of a rectangle of the backdrop into one of the screen buffers (CstRestoreScreen does it before the next frame
    is drawn into that buffer). */
 static void CstQueueBackdropRectangle( struct CleanupQueue **queue, struct CstArea *area) {
-  struct CleanupQueue *entry = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  struct CleanupQueue *entry = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   entry->next = *queue;
   entry->x = area->firstword * 16 - CSTORIGIN;      /* (the picture's x of the first word; only logged) */
   entry->y = area->y;
@@ -1157,6 +1161,7 @@ UWORD * CstCreateCopperlist( int width) {
   cl = CstCopyLongs( cl, CstClBitplanes, 10);
   CstClColor = (UWORD *) cl;
   cl = CstCopyLongs( cl, CstClColorTemplate, 32);
+  cl = CstSoundCopper( cl);     /* the audio DMA of the notes that begin (custom_sound.c): outside the tail, which is written again */
   CstCopperTail = cl;
   CstCopperWidth = width;
   CstSplitCount = 0;
@@ -2126,6 +2131,8 @@ void CstCreateZBufferLayer (BYTE *zbufferdata, UWORD x, UWORD y, UWORD width, UW
   custom->bltsize = 256 * 64 + 20;
 
   struct CstArea area;
+  /* a box's panel comes before its picture: in a cut pass the persons there must not be drawn behind it yet (CstMeetsHeld) */
+  if( CstClipArea( &area, x, y, x + width, y + height, CSTORIGIN)) CstQueueBackdropChange( &area);
   if( !CstClipArea( &area, x, y, x + width, y + height, 0)) {      /* (a panel is in the picture's own 40-byte rows) */
     return;
   }
@@ -2168,6 +2175,7 @@ void CstFreeBuffer( ) {
   CstPartFreeLater();
   if( CstDrawBuffer) CstFreeVec( (UBYTE *) CstDrawBuffer - CSTROW);     /* (A13) the buffers start a row of border earlier (CstReserveBackdrop); */
   if( CstViewBuffer) CstFreeVec( (UBYTE *) CstViewBuffer - CSTROW);     /* freeing the pointer itself left them to Exec as "corruption" */
+  CstSoundCopperGone();
   if( CstCopperList) CstFreeVec(CstCopperList);
   if( CstBackDrop) CstFreeVec(CstBackDrop);
   if( CstBackDropBackup) CstFreeVec(CstBackDropBackup);
@@ -2224,7 +2232,7 @@ void CstFreeze( ) {
   }
 
   struct CleanupQueue *next = CstCleanupQueueDrawBuffer;
-  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   CstCleanupQueueDrawBuffer->next = next;
   CstCleanupQueueDrawBuffer->x = 0;
   CstCleanupQueueDrawBuffer->y = 0;
@@ -2235,7 +2243,7 @@ void CstFreeze( ) {
   CstCleanupQueueDrawBuffer->starty = 0;
 
   next = CstCleanupQueueViewBuffer;
-  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   CstCleanupQueueViewBuffer->next = next;
   CstCleanupQueueViewBuffer->x = 0;
   CstCleanupQueueViewBuffer->y = 0;
@@ -2385,7 +2393,7 @@ void CstLoadBackdrop( BPTR fp, int x, int y, int loadpalette) {
   tmpmask = NULL;
 
   struct CleanupQueue *next = CstCleanupQueueDrawBuffer;
-  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   CstCleanupQueueDrawBuffer->next = next;
   CstCleanupQueueDrawBuffer->x = 0;
   CstCleanupQueueDrawBuffer->y = 0;
@@ -2396,7 +2404,7 @@ void CstLoadBackdrop( BPTR fp, int x, int y, int loadpalette) {
   CstCleanupQueueDrawBuffer->starty = 0;
 
   next = CstCleanupQueueViewBuffer;
-  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   CstCleanupQueueViewBuffer->next = next;
   CstCleanupQueueViewBuffer->x = 0;
   CstCleanupQueueViewBuffer->y = 0;
@@ -2610,6 +2618,10 @@ static BOOL CstPeoplePartial = FALSE;   /* this pass restores and draws only wha
 static BOOL CstCheckArmed = FALSE;      /* a buffer is checked once the restore has had something to do: before the first backdrop it holds whatever the memory held */
 #endif
 
+static BOOL CstPictureHeld = FALSE;     /* this pass draws nothing, and its buffer is not shown (CstMeetsHeld) */
+static BOOL CstMeetsHeld( BOOL all);
+static BOOL CstCoveredLater( struct CleanupQueue *e);
+
 void CstRestoreScreen()
 {
   volatile struct Custom *custom = (struct Custom*)0xdff000;
@@ -2617,17 +2629,21 @@ void CstRestoreScreen()
   //struct CleanupQueue *cursor  = CstCleanupQueueDrawBuffer;
   CstPeopleSkipped = FALSE;
   CstPeoplePartial = FALSE;
-  if(!CstCleanupQueueDrawBuffer || !CstDrawBuffer) {
+  CstPictureHeld = FALSE;
+  if( !CstDrawBuffer) {
+    return;
+  }
+  if( CstLoadPalette && CstPalette)
+  {
+    CstLoadPaletteIntoCopper();
+  }
+  if( !CstCleanupQueueDrawBuffer) {
+    CstPictureHeld = CstMeetsHeld( TRUE);
     return;
   }
 #ifdef DIRTYCHECK
   CstCheckArmed = TRUE;
 #endif
-
-  if( CstLoadPalette && CstPalette)
-  {
-    CstLoadPaletteIntoCopper();
-  }
 
   /* A7.1: the draw buffer holds the backdrop and exactly the persons that this pass draws, so there is nothing to restore and nothing
      to draw: its queue holds only the rectangles of those persons, which stay for the pass after next. */
@@ -2639,6 +2655,11 @@ void CstRestoreScreen()
   /* A7.2: only the rectangles that changed are put back, and only the persons in them are drawn again (CstPeoplePartly). */
   if( CstPeoplePartly()) {
     CstPeoplePartial = TRUE;
+    return;
+  }
+
+  if( CstMeetsHeld( TRUE)) {
+    CstPictureHeld = TRUE;
     return;
   }
 
@@ -2658,7 +2679,7 @@ void CstRestoreScreen()
       custom->bltdmod = CSTROW-CstCleanupQueueDrawBuffer->widthinwords*2;
       ULONG bltapt = ((ULONG) CstBackDrop) + CstCleanupQueueDrawBuffer->starty*CSTROW + CstCleanupQueueDrawBuffer->startxinbytes;
       ULONG bltdpt = ((ULONG) CstDrawBuffer) + CstCleanupQueueDrawBuffer->starty*CSTROW + CstCleanupQueueDrawBuffer->startxinbytes;
-      for(int i=0;i<5;i++) //ToDo other numbers of Bitplanes
+      for(int i = CstCoveredLater( CstCleanupQueueDrawBuffer) ? 5 : 0;i<5;i++) //ToDo other numbers of Bitplanes
       {
         custom->bltapt = (APTR) bltapt;
         custom->bltdpt = (APTR) bltdpt;
@@ -2829,7 +2850,7 @@ CSTINLINE void CstQueueCleanup( struct onScreenPerson *person, struct CstPlaceme
 
 CSTINLINE void CstQueueCleanupRectangle( struct CleanupQueue **queue, struct onScreenPerson *person, struct CstPlacement *place, int firstscreenword, int lastscreenword)
 {
-  struct CleanupQueue *entry = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  struct CleanupQueue *entry = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   entry->next = *queue;
   entry->x = place->x;
   entry->y = place->y;
@@ -2934,7 +2955,7 @@ static BOOL CstPeopleUnchanged()
     return FALSE;
   }
   for(struct CleanupQueue *entry = CstCleanupQueueDrawBuffer; entry; entry = entry->next) {
-    if( !entry->person) return FALSE;      /* a change of the backdrop that the buffer has not had yet */
+    if( !CstEntryShown( entry)) return FALSE;      /* a change of the backdrop, or a person that is gone, that the buffer has not had yet */
   }
   for(int i=0; i<CstJobCount; i++) {
     struct CstJob *job = &CstJobs[i];
@@ -3050,6 +3071,44 @@ CSTINLINE BOOL CstEntryStays( struct CleanupQueue *e)
   return FALSE;                 /* the person is gone */
 }
 
+/* A cut pass (CstHoldChanges): does anything that would be put back from the backdrop or drawn meet what the pass has changed so far? The
+   backdrop is half-made there. Then the draw buffer is left as it is and not shown: the last whole picture stays until the pass is over
+   or nothing is in the way. (all: everything is drawn; else only what CstPeoplePartly chose.) The same for a person that the pass has taken
+   away: its last two pictures are still in the two buffers, and showing these in turn would make it flicker. */
+static struct CleanupQueue *CstHeldChanges = NULL;
+
+static BOOL CstMeetsHeld( BOOL all)
+{
+  for(struct CleanupQueue *h = CstHeldChanges; h; h = h->next) {
+    if( h->person) return TRUE;
+    struct CstRect held, own;
+    held.x0 = h->startxinbytes >> 1;
+    held.x1 = held.x0 + (WORD) h->widthinwords - 1;
+    held.y0 = h->starty;
+    held.y1 = h->starty + (WORD) h->height;
+    for(struct CleanupQueue *e = CstCleanupQueueDrawBuffer; e; e = e->next) {
+      if( CstEntryMeets( e, &held) && (all || !CstEntryStays( e))) return TRUE;
+    }
+    for(int i=0; i<CstJobCount; i++) {
+      if( !all && !CstJobRedraw[i]) continue;
+      CstJobRect( &CstJobs[i].place, &own);
+      if( CstRectsMeet( &own, &held)) return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+/* A room build queues the whole screen again and again, and all the copies come from the same backdrop: one that a later entry covers is
+   not needed. */
+static BOOL CstCoveredLater( struct CleanupQueue *e)
+{
+  for(struct CleanupQueue *l = e->next; l; l = l->next) {
+    if( !l->person && l->startxinbytes <= e->startxinbytes && l->startxinbytes + l->widthinwords*2 >= e->startxinbytes + e->widthinwords*2
+      && l->starty <= e->starty && l->starty + l->height >= e->starty + e->height) return TRUE;
+  }
+  return FALSE;
+}
+
 /* Decide what this pass draws again and put the backdrop back under it; FALSE: draw everything (CstRestoreScreen goes on as before). */
 static BOOL CstPeoplePartly()
 {
@@ -3145,6 +3204,11 @@ static BOOL CstPeoplePartly()
     }
   }
 
+  if( CstMeetsHeld( FALSE)) {
+    CstPictureHeld = TRUE;
+    return TRUE;
+  }
+
   /* Put back the rectangles that go, and let them go. */
   volatile struct Custom *custom = (struct Custom*)0xdff000;
   WaitBlit();
@@ -3163,7 +3227,7 @@ static BOOL CstPeoplePartly()
     custom->bltdmod = CSTROW - e->widthinwords * 2;
     ULONG bltapt = ((ULONG) CstBackDrop) + e->starty * CSTROW + e->startxinbytes;
     ULONG bltdpt = ((ULONG) CstDrawBuffer) + e->starty * CSTROW + e->startxinbytes;
-    for(int plane=0; plane<5; plane++) {
+    for(int plane = CstCoveredLater( e) ? 5 : 0; plane<5; plane++) {
       custom->bltapt = (APTR) bltapt;
       custom->bltdpt = (APTR) bltdpt;
       custom->bltsize = (e->height << 6) + e->widthinwords;
@@ -3261,11 +3325,53 @@ static void CstDirtyCheck()
 }
 #endif
 
+/* A script pass that was cut (sludger.c) has perhaps drawn half a text box, or pasted a person that is gone now. What it changed waits until
+   the pass is over: the draw buffer's rectangles that belong to no person of this display are taken out of its queue before the restore,
+   and go back into it after the drawing. The changes of the pass before, which this buffer has not had yet, are due and don't wait. */
+BOOL CstEntryShown( struct CleanupQueue *e)
+{
+  for(int i=0; e->person && i<CstJobCount; i++) {
+    if( CstJobs[i].person == e->person) return TRUE;
+  }
+  return FALSE;
+}
+
+/* A new script pass starts: the changes that the other buffer still waits for are whole. */
+void CstChangesDue()
+{
+  for(struct CleanupQueue *e = CstCleanupQueueViewBuffer; e; e = e->next) e->due = !CstEntryShown( e);
+}
+
+void CstHoldChanges()
+{
+  struct CleanupQueue **link = &CstCleanupQueueDrawBuffer, **held = &CstHeldChanges;
+  while( *link) {
+    struct CleanupQueue *e = *link;
+    if( e->due || CstEntryShown( e)) {
+      link = &e->next;
+    } else {
+      *link = e->next;
+      e->next = NULL;
+      *held = e;
+      held = &e->next;
+    }
+  }
+}
+
+void CstReleaseChanges()
+{
+  struct CleanupQueue **link = &CstHeldChanges;
+  while( *link) link = &(*link)->next;
+  *link = CstCleanupQueueDrawBuffer;
+  CstCleanupQueueDrawBuffer = CstHeldChanges;
+  CstHeldChanges = NULL;
+}
+
 /* The persons of this pass are blitted over the restored draw buffer, in the order recorded (back to front), each with the clean-up
    rectangle that the restore of the pass after next will need; or, when CstRestoreScreen found the buffer unchanged, nothing is. */
 void CstDrawPeople()
 {
-  if( !CstDrawBuffer) {
+  if( !CstDrawBuffer || CstPictureHeld) {
     return;
   }
   CstPersonsRecorded += CstJobCount;
@@ -3495,6 +3601,7 @@ void CstProbeLine( int at) {
    wash: the screen showed the buffer that the pass was drawing into, and a write that met the Copper's read of a pointer pair (a word of the
    old address and one of the new) could send a plane, a sprite or the Copper's jump into the shake block anywhere. */
 void CstSwapBuffer( ) {
+  if( CstPictureHeld) return;     /* nothing was drawn (CstMeetsHeld) */
   ULONG *tmp;
   tmp = CstViewBuffer;
   CstViewBuffer = CstDrawBuffer;
@@ -3680,7 +3787,7 @@ void CstUnfreeze() {
 
   struct CleanupQueue *next = CstCleanupQueueDrawBuffer;
   KPrintF("CstUnfreeze: Allocating memory to CstCleanupQueueDrawBuffer\n");
-  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueDrawBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   if(!CstCleanupQueueDrawBuffer) {
     KPrintF("CstUnfreeze: Cannot allocate CleanupQueueDrawBuffer");
     return;
@@ -3696,7 +3803,7 @@ void CstUnfreeze() {
   CstCleanupQueueDrawBuffer->starty = 0;
   next = CstCleanupQueueViewBuffer;
   KPrintF("CstUnfreeze: Allocating memory to CstCleanupQueueViewBuffer\n");
-  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY);
+  CstCleanupQueueViewBuffer = CstAllocVec( sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
   if(!CstCleanupQueueViewBuffer) {
     KPrintF("CstUnfreeze: Cannot allocate CstCleanupQueueViewBuffer");
     return;
@@ -3840,7 +3947,7 @@ BOOL CstRestoreSnapshot(BPTR fp) {
     FRead(fp, CstBackDrop, 1, size);
 
     struct CleanupQueue *next = CstCleanupQueueDrawBuffer;
-    CstCleanupQueueDrawBuffer = CstAllocVec(sizeof(struct CleanupQueue), MEMF_ANY);
+    CstCleanupQueueDrawBuffer = CstAllocVec(sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
     if (!CstCleanupQueueDrawBuffer) return FALSE;
     CstCleanupQueueDrawBuffer->next = next;
     CstCleanupQueueDrawBuffer->x = 0;
@@ -3852,7 +3959,7 @@ BOOL CstRestoreSnapshot(BPTR fp) {
     CstCleanupQueueDrawBuffer->starty = 0;
 
     next = CstCleanupQueueViewBuffer;
-    CstCleanupQueueViewBuffer = CstAllocVec(sizeof(struct CleanupQueue), MEMF_ANY);
+    CstCleanupQueueViewBuffer = CstAllocVec(sizeof(struct CleanupQueue), MEMF_ANY | MEMF_CLEAR);
     if (!CstCleanupQueueViewBuffer) return FALSE;
     CstCleanupQueueViewBuffer->next = next;
     CstCleanupQueueViewBuffer->x = 0;

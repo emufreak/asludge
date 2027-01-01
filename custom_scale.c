@@ -14,6 +14,7 @@
 #include <proto/exec.h>
 
 #include "custom.h"
+#include "custom_input.h"
 #include "floor.h"
 #include "people.h"
 #include "sprbanks.h"
@@ -215,6 +216,7 @@ static void CstMakeCopies( struct loadedSpriteBank *bank) {
         copy->data = NULL;       /* the original is the copy of size 1.0 */
       } else {
         CstMakeCopy( copy, original, step);
+        CsiKeepPointer();
       }
     }
   }

@@ -15,6 +15,7 @@ struct CleanupQueue
     UWORD height;
     UWORD startxinbytes;
     UWORD starty;
+    BOOL due;                   /* a change of an earlier script pass (CstChangesDue) */
     struct CleanupQueue *next;
 };
 
@@ -32,6 +33,10 @@ void CstFadeOut();
 void CstStartFadeIn( int count);
 void CstScaleChanged( int horizon, int divide);
 void CstBuildScaledSprites();
+BOOL CstEntryShown( struct CleanupQueue *e);
+void CstChangesDue();
+void CstHoldChanges();
+void CstReleaseChanges();
 void CstForgetScaledSprites( struct loadedSpriteBank *bank);
 struct sprite *CstSpriteForPerson( struct sprite *single, struct onScreenPerson *person);
 void CstStartFadeOut( int count, int r, int g, int b);

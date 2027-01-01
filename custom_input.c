@@ -9,13 +9,16 @@
 #include "sludger.h"
 
 extern struct inputType input;
+extern struct loadedFunction *cutFunction;
 extern struct ExecBase *SysBase;
+extern struct personaAnimation *mouseCursorAnim;
+extern volatile ULONG VblankTicks;
 static void CsiCheckKeys();
 
 UWORD counterx_old = 0;
 UWORD countery_old = 0;
 
-void CsiCheckInput() {
+static void CsiReadMouse() {
     volatile struct Custom *custom = (struct Custom*)0xdff000;
     UWORD value = custom->joy0dat;
     UBYTE countery_new = (UBYTE) (custom->joy0dat >> 8);
@@ -74,6 +77,21 @@ void CsiCheckInput() {
         //KPrintF("CsiCheckInput: MouseX = %d\n", input.mouseX);
         countery_old = countery_new;
     }
+
+}
+
+/* The pointer follows the mouse, at most once a frame, while one long piece of engine work holds the game loop (a file read, scaled copies). */
+void CsiKeepPointer() {
+    static ULONG last;
+    if( !mouseCursorAnim || VblankTicks == last) return;
+    last = VblankTicks;
+    CsiReadMouse();
+    displayCursor();
+}
+
+void CsiCheckInput() {
+    CsiReadMouse();
+    if( cutFunction) return;     /* a script pass goes on (sludger.c): only the pointer moves, buttons and keys are read when it is over */
 
     /* A click is the moment a button goes down, as in OpenSLUDGE (the window system gives one event per press): leftClick and
        rightClick are TRUE for the one pass in which the button went down, and leftRelease and rightRelease for the one pass

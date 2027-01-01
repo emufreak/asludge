@@ -5,7 +5,7 @@
 #include "loadsave.h"
 #include "moreio.h"
 #include "people.h"
-#include "sound_nosound.h"
+#include "sound.h"
 #include "sprites.h"
 #include "sprbanks.h"
 #include "sludger.h"
