@@ -28,6 +28,8 @@
                                            longest period of a song (907) are 8 lines */
 #define CSTSOUNDTICKCLOCKS 71051UL      /* the colour clocks of a tick: 313 lines of 227 */
 #define CSTSOUNDPRIORITY 5
+#define CSTSOUNDMINPERIOD 113           /* B-3, a module's shortest. LSPConvert writes 0 before a channel's first note: Paula takes that as 65536,
+                                           and holds a byte for a whole frame, in which the channel would not restart for the note */
 #define CSTSETDMA 0x8000
 #define CSTAUDIODMA 0x000f
 #define CSTAUDIOINTS 0x0780             /* AUD0 to AUD3 in INTENA and INTREQ */
@@ -89,7 +91,7 @@ static UBYTE CstFilterBefore;
 static UWORD CstIntsBefore;
 
 static volatile ULONG CstSoundTicks = 0;
-static ULONG CstSoundAsked = ~0UL;      /* CstSoundTicks when the scripts' side last asked for something */
+static ULONG CstSoundAsked = ~0UL;      /* CstSoundTicks when the scripts' side last asked for something: the tick that does it */
 
 #define CSTFILTER (*(volatile UBYTE *) 0xbfe001)
 #define CSTFILTEROFF 2
@@ -231,8 +233,8 @@ static inline void CstSongToPaula( const struct AudChannel *song, volatile struc
     paula->ac_ptr = song->ac_ptr;
     paula->ac_len = song->ac_len;
   }
-  paula->ac_per = song->ac_per;
-  paula->ac_vol = volume > 0xffff ? song->ac_vol : (UWORD) ((muluw( song->ac_vol, (UWORD) volume) + 0xffff) >> 16);
+  paula->ac_per = song->ac_per < CSTSOUNDMINPERIOD ? CSTSOUNDMINPERIOD : song->ac_per;
+  paula->ac_vol = volume > 0xffff ? song->ac_vol : (UWORD) (((ULONG) song->ac_vol * (UWORD) volume + 0xffff) >> 16);
 }
 
 /* The Copper may switch the waiting channels on, unless one of them was switched off just before the Copper's line: then it is the next
@@ -392,27 +394,32 @@ void CstVoiceStart( int channel, UWORD *data, ULONG bytes, UWORD period, LONG vo
 
 /* The volume of a sample slides wherever it plays. At silence it goes on: it can come back. */
 void CstVoiceFade( const UWORD *data, LONG volume, int ticks) {
+  CstAsk();
   for(int c=0; c<CSTSOUNDCHANNELS; c++) {
     volatile struct CstVoice *voice = &CstVoices[c];
-    CstAsk();
     if( voice->state != CSTVOICE_FREE && voice->data == data) CstSlideTo( &voice->volume, volume, ticks);
-    CstAsked();
   }
+  CstAsked();
 }
 
 /* A sample stops wherever it plays. TRUE if it did play. */
 BOOL CstVoiceStop( const UWORD *data) {
   BOOL played = FALSE;
+  CstAsk();
   for(int c=0; c<CSTSOUNDCHANNELS; c++) {
     volatile struct CstVoice *voice = &CstVoices[c];
-    CstAsk();
-    if( voice->state != CSTVOICE_FREE && voice->data == data) {
-      voice->state = CSTVOICE_STOP;
-      played = TRUE;
-    }
-    CstAsked();
+    if( voice->state == CSTVOICE_FREE || voice->data != data) continue;
+    voice->state = CSTVOICE_STOP;
+    played = TRUE;
   }
+  CstAsked();
   return played;
+}
+
+/* The number of the tick that does (or did) what was asked for last, for the log: tools/amiga/soundcheck.py works out from it what has to
+   be heard when. */
+ULONG CstSoundAskedTick( void) {
+  return CstSoundAsked;
 }
 
 /* To wait until a tick has done what was asked for last: then Paula does not read the memory of a sample or a song that was stopped or

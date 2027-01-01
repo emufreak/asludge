@@ -25,6 +25,7 @@ void CstVoiceStart( int channel, UWORD *data, ULONG bytes, UWORD period, LONG vo
 void CstVoiceFade( const UWORD *data, LONG volume, int ticks);
 BOOL CstVoiceStop( const UWORD *data);
 
+ULONG CstSoundAskedTick( void);
 void CstSoundSettle( void);
 
 #endif

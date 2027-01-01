@@ -17,7 +17,8 @@
 #include "sound.h"
 #include "support/gcc8_c_support.h"
 
-extern volatile ULONG VblankTicks;		// main.c
+// The log of what is asked for, with the number of the driver's tick that does it: tools/amiga/soundcheck.py compares a recording with it
+#define SOUNDLOG(text, ...) KPrintF ("SOUND: tick %ld: " text, (long) CstSoundAskedTick (), ## __VA_ARGS__)
 
 // The head of a sound file. A song goes on with its score (LSPlayer's .lsmusic) and its samples (the .lsbank), a sample with its bytes.
 struct soundHeader {
@@ -43,7 +44,7 @@ struct soundHeader {
 
 #define SOUND_MAX_SAMPLE 131070UL	// what Paula plays at most
 #define SOUND_MIN_PERIOD 124		// the shortest period that the audio DMA can serve
-#define SOUND_MAX_PERIOD 32000
+#define SOUND_MAX_PERIOD 3000		// slower, and Paula isn't done with the last two bytes when the Copper switches the channel on again
 #define SOUND_CHIP_RESERVE 65536UL	// a sound doesn't take the last chip RAM: without a picture's or a costume's the engine stops
 
 // A file in memory
@@ -185,16 +186,19 @@ int cacheSound (int f) {
 	return 0;
 }
 
-static BOOL songPlays (struct soundFile * sound) {
-	return sound == song && CstSongOn ();
+void stopMOD (int i) {
+	if (! CstSongOn ()) return;
+	CstSongStop ();
+	SOUNDLOG ("the song stops");
 }
 
-// Stops a file wherever it plays. TRUE if it did.
-static BOOL stopSoundFile (struct soundFile * sound) {
-	if (sound -> head.kind == SOUND_SAMPLE) return CstVoiceStop ((UWORD *) sound -> data);
-	if (! songPlays (sound)) return FALSE;
-	CstSongStop ();
-	return TRUE;
+// Stops a file wherever it plays
+static void stopSoundFile (struct soundFile * sound) {
+	if (sound -> head.kind == SOUND_SAMPLE) {
+		if (CstVoiceStop ((UWORD *) sound -> data)) SOUNDLOG ("file %ld stops", (long) sound -> fileNumber);
+	} else if (sound == song) {
+		stopMOD (0);
+	}
 }
 
 void huntKillFreeSound (int filenum) {
@@ -212,7 +216,7 @@ void huntKillFreeSound (int filenum) {
 
 void huntKillSound (int filenum) {
 	struct soundFile * sound = findSound (filenum);
-	if (sound && stopSoundFile (sound)) KPrintF ("SOUND: tick %ld: file %ld stops", (long) VblankTicks, (long) filenum);
+	if (sound) stopSoundFile (sound);
 }
 
 //----------------------------------------------------------------------
@@ -222,24 +226,16 @@ void huntKillSound (int filenum) {
 // fromTrack is the tick (1/50 s) the song starts at
 BOOL playMOD (int f, int a, int fromTrack) {
 	struct soundFile * sound = getSound (f);
-	if (! sound || sound -> head.kind != SOUND_SONG) {
-		CstSongStop ();		// the old song is over in any case
-		return FALSE;
-	}
-	ULONG asked = VblankTicks;
-	song = sound;
+	stopMOD (0);			// the old song is over in any case
+	if (! sound || sound -> head.kind != SOUND_SONG) return FALSE;
 	if (! CstSongStart (sound -> score, sound -> data, fromTrack < 0 ? 0 : fromTrack, sound -> head.flags & SOUND_LOOPS,
 			sound -> head.loopTick, paulaVolume (defVol))) {
-		KPrintF ("SOUND: song %ld is over at tick %ld", (long) f, (long) fromTrack);
+		KPrintF ("SOUND: song %ld is over at %ld", (long) f, (long) fromTrack);
 		return FALSE;
 	}
-	KPrintF ("SOUND: tick %ld: song %ld from %ld, volume %ld (asked at %ld)", (long) VblankTicks, (long) f, (long) fromTrack, (long) defVol, (long) asked);
+	song = sound;
+	SOUNDLOG ("song %ld from %ld, volume %ld", (long) f, (long) fromTrack, (long) defVol);
 	return TRUE;
-}
-
-void stopMOD (int i) {
-	if (CstSongOn ()) KPrintF ("SOUND: tick %ld: the song stops", (long) VblankTicks);
-	CstSongStop ();
 }
 
 BOOL musicIsPlaying () {
@@ -249,13 +245,18 @@ BOOL musicIsPlaying () {
 // The song's volume slides to v; at 0 the song is over
 void fadeMOD (int v, int ticks) {
 	if (! CstSongOn ()) return;
-	KPrintF ("SOUND: tick %ld: the song slides to volume %ld in %ld", (long) VblankTicks, (long) v, (long) ticks);
-	if (v <= 0 && ticks <= 0) CstSongStop ();
-	else CstSongFade (paulaVolume (v), ticks);
+	if (v <= 0 && ticks <= 0) {
+		stopMOD (0);
+		return;
+	}
+	CstSongFade (paulaVolume (v), ticks);
+	SOUNDLOG ("the song slides to volume %ld in %ld", (long) v, (long) ticks);
 }
 
+// At 0 the song goes on, silently
 void setMusicVolume (int a, int v) {
 	CstSongFade (paulaVolume (v), 0);
+	SOUNDLOG ("the song slides to volume %ld in 0", (long) v);
 }
 
 void setDefaultMusicVolume (int v) {
@@ -290,7 +291,7 @@ static BOOL playSample (int f, int part, int channel, int v, int pitch, BOOL loo
 
 	UWORD period = periodAtPitch (sound -> head.period, pitch);
 	CstVoiceStart (channel, (UWORD *) sound -> data, sound -> head.dataLength, period, paulaVolume (v), loops);
-	KPrintF ("SOUND: tick %ld: file %ld on channel %ld, volume %ld, period %ld", (long) VblankTicks, (long) f, (long) channel, (long) v, (long) period);
+	SOUNDLOG ("file %ld on channel %ld, volume %ld, period %ld", (long) f, (long) channel, (long) v, (long) period);
 	return TRUE;
 }
 
@@ -308,8 +309,8 @@ BOOL startSound (int f, BOOL loopy) {
 void fadeSound (int f, int v, int ticks) {
 	struct soundFile * sound = findSound (f);
 	if (! sound || sound -> head.kind != SOUND_SAMPLE) return;
-	KPrintF ("SOUND: tick %ld: file %ld slides to volume %ld in %ld", (long) VblankTicks, (long) f, (long) v, (long) ticks);
 	CstVoiceFade ((UWORD *) sound -> data, paulaVolume (v), ticks);
+	SOUNDLOG ("file %ld slides to volume %ld in %ld", (long) f, (long) v, (long) ticks);
 }
 
 void setSoundVolume (int a, int v) {
